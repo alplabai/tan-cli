@@ -28,8 +28,10 @@ class Port(StrEnum):
 
     #: nothing answers at the port
     SILENT = "no-answer"
-    #: something answers, but it is not this core
+    #: something answers, but by its IDR or CPUID it is no M55
     ANOTHER = "another-answer"
+    #: an M55 answers, but its DTCM does not have the size of this core
+    OTHER_SIZE = "another-dtcm-size"
     #: the port answers, but gives no data of the core
     NO_DATA = "no-data"
     #: none of them, or not three times the same
@@ -37,11 +39,14 @@ class Port(StrEnum):
 
 
 #: Where the write goes on without the hold, as before tan-cli#1825. Every other answer refuses it.
-#: Open: `NO_DATA`. When an M55 without power answers like this (M0, state H), a board that uses only the
-#: M55-HE could never be written. Then it belongs in here.
+#: `NO_DATA` is not in here, and that is decided only after the measurement (M0, state H: the board started
+#: without a program for the M55-HP). Nobody knows yet how a core that never started answers. If it is
+#: `NO_DATA`, a board that uses only the M55-HE could never be written, and `NO_DATA` belongs in here. If it
+#: is not, `NO_DATA` can also be a core that runs and gives no answer, so until then tan refuses the write.
 GOES_ON = frozenset({Port.SILENT, Port.ANOTHER})
 
 # ── M3: the end of a good write ─────────────────────────────────────────────
 
-#: J-Link's pin reset (`RSetType 2`, `r`) starts a core that DHCSR holds.
-PIN_RESET_FREES = True
+# Nobody has measured yet whether J-Link's pin reset (`RSetType 2`, `r`) starts a core that DHCSR holds, so no
+# code depends on it: tan reads the port once after the reset (`other_core_plan.at_end`). M3 also has to show
+# that this READ does not come before the core answers again.

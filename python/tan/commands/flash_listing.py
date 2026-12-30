@@ -319,6 +319,7 @@ def _said(
     if sessions is not None:  # for a message that has its own next step (`SectorGuard.read_old`)
         sessions.list_cause = what
     option, shared = _probe_option(guard, found is js.Outcome.SEVERAL_PROBES and not listed_twice)
+    option += "" if sessions is None else sessions.probe_core
     return listed.after_a_write(
         what, this_entry=here, unproven=sessions is not None and sessions.earlier_unproven,
         option=option, shared=shared or listed_twice, later=later)

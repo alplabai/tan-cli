@@ -14,7 +14,7 @@ from tan.core.ap_access import script
 from tan.core.jlink_read_script import NotAllowed, Only, refuse_others
 from tan.core.jlink_session import Again, full_script, most
 from tan.core.other_core import Result, State
-from tan.core.other_core_plan import End, Facts, Next, Reset, Why, Write
+from tan.core.other_core_plan import End, Facts, Next, Why, Write
 from tan.core.ram_run import HE_AP_ADDR, HP_AP_ADDR
 from tests.core.test_other_core import READ, _Chip
 
@@ -70,9 +70,32 @@ def _looks(chip, port=HP):
 
 def test_what_answers_instead_of_the_core():
     assert _looks(_Chip(dead=(HP.address,))).found is board.Port.SILENT
-    # The port of the other core, by its DTCM size: a wrong core, but a good answer.
+    # An M55, but not with the DTCM size of this core.
     wrong = _looks(_Chip(), oc.Port("m55_hp", HP_AP_ADDR, 256.0))
-    assert (wrong.state, wrong.found) == (State.NOT_PROVEN, board.Port.ANOTHER)
+    assert (wrong.state, wrong.found) == (State.NOT_PROVEN, board.Port.OTHER_SIZE)
+    assert plan.before_hold(wrong, 0) is Next.REFUSE
+    assert "is 0x00000059" in wrong.reason and "1024 KB" in wrong.reason and "says 256 KB" in wrong.reason
+
+
+@pytest.mark.parametrize("good, bad", [("0x34770008", "0x24770011"), ("0x411FD220", "0x410FD210")])
+def test_something_else_than_an_m55(good, bad):
+    """By its IDR or CPUID. Then its size says nothing."""
+    for said in (READ.replace(good, bad), READ.replace(good, bad).replace("0x00000059", "0x00000049")):
+        look = oc.judge_read(HP, said, "", 0)
+        assert (look.state, look.found) == (State.NOT_PROVEN, board.Port.ANOTHER)
+
+
+@pytest.mark.parametrize("dhcsr, wanted", [
+    (0x01010000, State.FREE), (0x03010000, State.FREE), (0x00130003, State.HELD), (0x02130003, State.HELD),
+    (0x00010003, State.NOT_PROVEN), (0x00130000, State.NOT_PROVEN)])
+def test_the_look_after_a_reset(dhcsr, wanted):
+    """The mark of a reset is what tan expects there."""
+    assert oc.judge_end(HP, _Chip(status=dhcsr).run(oc.read_steps(HP)), "", 0).state is wanted
+
+
+def test_the_look_after_a_reset_proves_nothing_without_an_answer():
+    silent = _Chip(dead=(HP.address,)).run(oc.read_steps(HP))
+    assert oc.judge_end(HP, silent, "", 0).state is State.NOT_PROVEN
 
 
 @pytest.mark.parametrize("base", [0xE00FF002, 0xE00FE003, 0, 0xFFFFFFFF])
@@ -114,14 +137,41 @@ def test_a_core_that_was_halted_before_tan(dhcsr, wanted):
 # ── the end ─────────────────────────────────────────────────────────────────
 
 
+SENT = {"reset_sent": True}
+UNCLEAR = State.NOT_PROVEN
+
+
+@pytest.mark.parametrize("facts, now, wanted", [
+    (Facts(Write.GOOD, **SENT), None, (End.LOOK, None)),
+    (Facts(Write.GOOD, **SENT, restarted=True), None, (End.LOOK, None)),
+    (Facts(Write.GOOD, **SENT, reachable=False), None, (End.UNKNOWN, Why.RESET_NOT_SEEN)),
+    (Facts(Write.GOOD, **SENT, halted_before=True, reachable=False), None, (End.UNKNOWN, Why.RESET_NOT_SEEN)),
+    (Facts(Write.GOOD, **SENT), State.FREE, (End.RUNS, None)),
+    (Facts(Write.GOOD, **SENT), State.HELD, (End.RELEASE, None)),
+    (Facts(Write.GOOD, **SENT), UNCLEAR, (End.UNKNOWN, Why.RESET_NOT_SEEN)),
+    (Facts(Write.GOOD, **SENT, halted_before=True), State.HELD, (End.STAYS, Why.HALTED_BEFORE)),
+    (Facts(Write.GOOD, **SENT, halted_before=True, by_tan=True), State.HELD, (End.RELEASE, None)),
+    (Facts(Write.GOOD, **SENT, halted_before=True, by_tan=True, earlier_open=True), State.HELD,
+     (End.STAYS, Why.EARLIER_WRITE)),
+    (Facts(Write.UNSURE, **SENT), None, (End.LOOK, None)),
+    (Facts(Write.UNSURE, **SENT, reachable=False), None, (End.UNKNOWN, Why.WRITE_NOT_GOOD)),
+    (Facts(Write.UNSURE, **SENT), State.FREE, (End.RUNS, None)),
+    (Facts(Write.UNSURE, **SENT, restarted=True), State.HELD, (End.STAYS, Why.WRITE_NOT_GOOD)),
+    (Facts(Write.UNSURE, **SENT), UNCLEAR, (End.UNKNOWN, Why.WRITE_NOT_GOOD)),
+])
+def test_the_end_after_a_reset(facts, now, wanted):
+    assert plan.at_end(facts, now) == wanted
+
+
 @pytest.mark.parametrize("facts, wanted", [
-    (Facts(Write.GOOD, Reset.SEEN), (End.BY_RESET, None)),
-    (Facts(Write.GOOD, Reset.UNSEEN), (End.UNKNOWN, Why.RESET_NOT_SEEN)),
-    (Facts(Write.GOOD, runs_from_write=False), (End.RELEASE, None)),
-    (Facts(Write.GOOD, runs_from_write=True), (End.STAYS, Why.RUNS_FROM_WRITE)),
-    (Facts(Write.GOOD), (End.STAYS, Why.PLACE_NOT_KNOWN)),
+    (Facts(Write.GOOD), (End.STAYS, Why.NO_RESET)),
+    (Facts(Write.GOOD, reachable=False), (End.STAYS, Why.NO_RESET)),  # it needs no session
+    (Facts(Write.GOOD, restarted=True), (End.UNKNOWN, Why.NO_RESET)),
+    (Facts(Write.GOOD, halted_before=True), (End.STAYS, Why.HALTED_BEFORE)),
+    (Facts(Write.NOTHING, restarted=True), (End.RELEASE, None)),  # it looks first
+    (Facts(Write.UNSURE, restarted=True), (End.UNKNOWN, Why.WRITE_NOT_GOOD)),
     (Facts(Write.NOTHING), (End.RELEASE, None)),
-    (Facts(Write.NOTHING, Reset.UNSEEN), (End.RELEASE, None)),
+    (Facts(Write.NOTHING, **SENT), (End.RELEASE, None)),
     (Facts(Write.NOTHING, earlier_open=True), (End.RELEASE, None)),
     (Facts(Write.NOTHING, halted_before=True), (End.STAYS, Why.HALTED_BEFORE)),
     (Facts(Write.NOTHING, halted_before=True, by_tan=True), (End.RELEASE, None)),
@@ -129,33 +179,40 @@ def test_a_core_that_was_halted_before_tan(dhcsr, wanted):
      (End.STAYS, Why.EARLIER_WRITE)),
     (Facts(Write.NOTHING, reachable=False), (End.UNKNOWN, Why.NO_SESSION)),
     (Facts(Write.UNSURE), (End.STAYS, Why.WRITE_NOT_GOOD)),
-    (Facts(Write.UNSURE, Reset.UNSEEN, reachable=False), (End.STAYS, Why.WRITE_NOT_GOOD)),
-    (Facts(Write.UNSURE, Reset.SEEN), (End.BY_RESET, None)),
+    (Facts(Write.UNSURE, reachable=False), (End.STAYS, Why.WRITE_NOT_GOOD)),
 ])
 def test_the_end(facts, wanted):
     assert plan.at_end(facts) == wanted
 
 
 ALL = [Facts(*row) for row in itertools.product(
-    Write, Reset, (True, False), (True, False), (True, False), (True, False), (True, False, None))]
+    Write, *[(True, False)] * 6)]
 
 
-def test_a_core_is_only_released_when_that_can_do_no_harm():
+@pytest.mark.parametrize("now", [None, State.FREE, State.HELD, State.NOT_PROVEN])
+def test_a_core_is_only_released_when_that_can_do_no_harm(now):
     for facts in ALL:
-        end, why = plan.at_end(facts)
-        assert (why is None) == (end in (End.RELEASE, End.BY_RESET))
+        if now is not None and not (facts.write is not Write.NOTHING and facts.reset_sent and facts.reachable):
+            continue  # tan looks only then
+        end, why = plan.at_end(facts, now)
+        assert (why is None) == (end in (End.RELEASE, End.RUNS, End.LOOK))
+        assert end is not End.RUNS or now is State.FREE
+        assert end is not End.LOOK or now is None
         if end is End.RELEASE:
-            assert facts.reachable and facts.write is not Write.UNSURE
+            assert facts.reachable
+            assert facts.write is Write.NOTHING or facts.write is Write.GOOD and now is State.HELD
             assert not (facts.halted_before and (facts.earlier_open or not facts.by_tan))
-            assert facts.write is Write.NOTHING or facts.runs_from_write is False
+        if end is End.STAYS:
+            assert now is State.HELD or not facts.restarted
 
 
 # ── the words ───────────────────────────────────────────────────────────────
 
 
 def test_no_reset_is_advised_while_the_board_can_hold_half_a_program():
-    for why, earlier, nothing in itertools.product(Why, (True, False), (True, False)):
-        said = words.left_halted("m55_hp", why, earlier, nothing)
+    for why, earlier, nothing, stays in itertools.product(Why, *[(True, False)] * 3):
+        said = words.left_halted("m55_hp", why, earlier, nothing, stays)
+        assert stays or "stays halted" not in said and "leaves it halted" not in said
         bad = earlier or why in (Why.WRITE_NOT_GOOD, Why.EARLIER_WRITE)
         assert said.startswith("The M55-HP ")
         if bad:

@@ -7,17 +7,21 @@ could restart the chip in the middle of the write. Only on the Ensemble E8, wher
 1. `hold`, before the first halt check: READ until `settle` knows the port, then HOLD. So everything that tan
    reads of the old data comes after it, and the other core cannot change that data any more either.
 2. `check`, directly before the record is saved: the READ that proves that the core is still halted. **No write
-   session starts without it after a HOLD.** A restart of the chip in between shows in it, too.
+   session starts without it after a HOLD.** A restart of the chip in between shows in it, too. In a second
+   write round only this READ is repeated, with no new HOLD. When the flash device names no core, only the halt
+   check shows which one J-Link halts, so `check` then also does step 1.
 3. `let_go`, while the user types an answer. After that, `hold` starts again.
-4. `finish`, at the end of the entry, when all its other sessions are over: RELEASE, or the core stays halted
-   and the user hears it (`notes`). A signal that ends tan has no `finish`: `flash_stopped` says it then, and
-   the note of `other_core_notes` tells the next command.
+4. `finish`, at the end of the entry, when all its other sessions are over. After a reset, one READ says whether
+   the core runs. Then: nothing more, RELEASE, or the core stays halted and the user hears it (`notes`). A
+   signal or an exception that ends tan starts no session: `flash_stopped` says then that the core may be
+   halted, and the note of `other_core_notes` tells the next command.
 
 A session of these is repeated only when J-Link provably had not reached the board (`flash_read_session`)."""
 from __future__ import annotations
 
 import os
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from tan.commands import core_sizes, flash_jlink, flash_stopped, jlink_notes, other_core_notes
@@ -46,18 +50,24 @@ NOT_STOPPED = "flash.other-core-not-stopped"
 READ, HOLD, RELEASE = "other core check", "other core halt", "other core release"
 
 
-def port_of(ctx: Any, device: str | None) -> core.Port | None:
-    """The debug port of the M55 that `device`, the J-Link flash device, does not halt. `None`: not proven
-    on this chip."""
+def has_ports(ctx: Any) -> bool:
+    """Both debug ports are proven on this chip."""
     from tan.commands.flash_sector_guard import size_measured
 
-    halts = core_proof.of_device(device)
-    if halts is None or not size_measured(ctx):
+    return size_measured(ctx)
+
+
+def _dtcm_kb(ctx: Any, name: str) -> float:
+    """From the SDK, or what was measured on an E8."""
+    return core_sizes.from_sdk(ctx.sdk_root, ctx.sku).get(name) or core_proof.size_kb(pp.AEN_DTCMCR[name]) or 0
+
+
+def port_of(ctx: Any, halts: str | None) -> core.Port | None:
+    """The debug port of the M55 that is not `halts`, the one that J-Link halts for the write."""
+    if halts is None or not has_ports(ctx):
         return None
-    other = next(name for name in core_proof.CORES if name != halts)
-    known = core_sizes.from_sdk(ctx.sdk_root, ctx.sku).get(other)
-    size = known or core_proof.size_kb(pp.AEN_DTCMCR[other]) or 0
-    return core.Port(other, PROVEN_PORTS[E8_SILICON][other], size)
+    other = plan_.writes_with(halts)
+    return core.Port(other, PROVEN_PORTS[E8_SILICON][other], _dtcm_kb(ctx, other))
 
 
 class OtherCore:
@@ -68,13 +78,19 @@ class OtherCore:
         self._port: core.Port | None = None
         self._plan: FlashPlan | None = None
         self._words = messages.FLOW_D
+        #: the flash device names no core
+        self._not_named = False
         #: HOLD counts for what tan reads now
         self._holding = False
+        #: the note of this entry
+        self._note: Path | None = None
         #: no HOLD in this entry any more: tan writes with the core as it is
         self._as_it_is = False
         #: HOLD was sent, and nothing shows that the core goes on
         self._may_be_halted = False
         self._halted_before = self._by_tan = False
+        #: the first row of `Sessions.attempts` after the last HOLD, or after the last proof that it is held
+        self._since = 0
         #: J-Link reported a good write, and nothing speaks against it
         self.good = False
 
@@ -87,11 +103,33 @@ class OtherCore:
         if self._holding or self._as_it_is:
             return
         self._plan, self._words = plan, wording
-        self._port = port = port_of(self._ctx, write_guard._device(plan))
-        if port is None:
+        named = core_proof.of_device(write_guard._device(plan))
+        self._port = self._port or port_of(self._ctx, named)
+        if self._port is not None:
+            self._hold(self._port)
+        elif named is None and has_ports(self._ctx):
+            self._not_named = True
+        else:
             self._as_it_is = True
             self._show(state=Held.NOT_KNOWN)
+
+    def _hold_late(self) -> None:
+        """The flash device names no core, so the halt check had to show first which one J-Link halts. What tan
+        has read before this HOLD can have changed since then: the write session compares it before it writes."""
+        self._port = port_of(self._ctx, self._halted_by_jlink())
+        if self._port is not None:
+            self._hold(self._port)
             return
+        self._as_it_is = True
+        self._show(state=Held.NOT_HELD, reason=plan_.CORE_NOT_KNOWN)
+
+    def _halted_by_jlink(self) -> str | None:
+        """By its DTCM size in the last halt check."""
+        size = (self._jlink().get("haltCheck", {}).get("coreProof") or {}).get("dtcmKb")
+        fits = [name for name in core_proof.CORES if size is not None and _dtcm_kb(self._ctx, name) == size]
+        return fits[0] if len(fits) == 1 else None
+
+    def _hold(self, port: core.Port) -> None:
         self._show(core=port.core, port=f"0x{port.address:08X}")
 
         def once(tries: int) -> tuple[Next, core.Result, int]:
@@ -115,7 +153,9 @@ class OtherCore:
 
     def check(self, table: AtocTable | None = None) -> None:
         """Directly before the record of the write is saved. `table`: the boot list of the board."""
-        port = self._port
+        if self._not_named and not (self._holding or self._as_it_is):
+            self._hold_late()
+        port, self._ctx.sessions.probe_core = self._port, plan_.probe_core(self._jlink())
         if port is None:
             return
         listed = None if table is None or table.state != OK else [
@@ -123,14 +163,17 @@ class OtherCore:
         self._show(startedByList=plan_.starts_it(port.core, listed))
         if not self._holding:
             return
-        if (self._jlink().get("haltCheck", {}).get("coreProof") or {}).get("core") == port.core:
-            # J-Link halts this core itself (`flash.other-core-halted`), so tan has held the wrong one.
-            self._holding, self._as_it_is = False, True
-            self._show(state=Held.NOT_HELD, reason="jlink-halts-this-core")
+        if self._halted_by_jlink() == port.core:
+            # `flash.other-core-halted`: nothing halts the core that the device names.
+            self._holding = False
+            self._refuse(plan_.JLINK_HALTS_IT, words.jlink_halts_it(
+                self._words.nothing, port.core, plan_.writes_with(port.core)))
+            self._show(state=Held.NOT_HELD)
             return
         result = self._session(READ, core.read_steps(port), core.judge_held)
         if plan_.after_check(result) is Next.GO_ON:
             self._show(state=Held.HELD)
+            self._since = len(self._ctx.sessions.attempts)
             return
         self._holding = False
         self._not_stopped(result, 0)
@@ -152,23 +195,29 @@ class OtherCore:
         if not self._may_be_halted:
             self._halted_before = plan_.was_halted(look)
             self._by_tan = any(note.core == port.core and not note.reset_sent
-                               for note in other_core_notes.of(names))
+                               for note in other_core_notes.sure(names))
         if self._by_tan or not self._halted_before:
-            other_core_notes.halted(names, port.core)
-        self._may_be_halted = True
+            self._note = other_core_notes.halted(names, port.core, self._note) or self._note
+        self._may_be_halted, self._since = True, len(self._ctx.sessions.attempts)
         flash_stopped.other_core(port.core, self._earlier_open())
 
     def _not_stopped(self, result: core.Result, tries: int) -> None:
-        """Refuses the write, but not the repair of an earlier one."""
         port, why = self._port, result.reason or "no reason"
         assert port is not None
-        self._show(state=Held.NOT_STOPPED, reason=why)
+        if result.found is board.Port.OTHER_SIZE and not self._may_be_halted:
+            self._refuse(why, words.other_size(self._words.nothing, port.core, why))
+        else:
+            self._refuse(why, words.not_stopped(self._words.nothing, port.core, why, tries))
+
+    def _refuse(self, reason: str, text: str) -> None:
+        """Refuses the write, but not the repair of an earlier one: then it returns."""
+        self._show(state=Held.NOT_STOPPED, reason=reason)
         self._as_it_is = True
         if self._earlier_open():
             return
         self._ctx.sessions.failed()
         self._ctx.stopped_by.append((self._guard.entry_id, messages.STOP_NO_HALT))
-        raise Refused(NOT_STOPPED, words.not_stopped(self._words.nothing, port.core, why, tries))
+        raise Refused(NOT_STOPPED, text)
 
     # ── the end ─────────────────────────────────────────────────────────────
 
@@ -177,20 +226,39 @@ class OtherCore:
         if not self._may_be_halted or self._as_it_is:
             return
         end, _why = plan_.at_end(self._facts())
-        if end is plan_.End.RELEASE:
-            self._release()
+        if end is plan_.End.RELEASE and self._release() is None:
+            self._goes_on()
         self._holding = False
 
     def finish(self, failed: Any, *_error: Any) -> None:
-        """`ExitStack.push`. After an exception no session starts: tan ends."""
-        if failed is not None or not self._may_be_halted:
+        """`ExitStack.push`. After an exception no session starts: tan ends, and says that the core may be
+        halted. A signal says it itself (`flash_stopped.run`)."""
+        if not self._may_be_halted:
             return
-        end, why = plan_.at_end(self._facts())
-        if end is plan_.End.RELEASE:
+        try:
+            if failed is None:
+                self._end()
+            elif not issubclass(failed, (KeyboardInterrupt, SystemExit)):
+                flash_stopped.say_still_held()
+        except Exception:
+            flash_stopped.say_still_held()
+            raise
+
+    def _end(self) -> None:
+        if plan_.is_held(self._jlink()) and self._ctx.sessions.reset_in_write(self._since):
+            self._show(state=Held.NOT_HELD, reason=plan_.RESET_IN_WRITE)
+        facts = self._facts()
+        end, why = plan_.at_end(facts)
+        if end is plan_.End.LOOK:
+            end, why = self._after_reset(facts)
+        elif end is plan_.End.RELEASE:
             why = self._release()
-        elif end is plan_.End.BY_RESET:
+            end = plan_.End.RUNS if why is None else plan_.End.UNKNOWN
+        if end is plan_.End.RUNS:
             self._goes_on()
-        self._show(released=not self._may_be_halted, stayedHalted=end is plan_.End.STAYS)
+        else:
+            self._show(released=False if end is plan_.End.STAYS else None,
+                       stayedHalted=end is plan_.End.STAYS)
         if why is not None:
             self._show(leftHalted=str(why))
             flash_stopped.other_core(self._block()["core"], why not in plan_.RESET_IS_SAFE)
@@ -200,26 +268,44 @@ class OtherCore:
 
         jlink, guard, stops = self._jlink(), self._guard, [why for _e, why in self._ctx.stopped_by]
         wrote = jlink.get("haltBeforeWrite", {"written": "nothing"}).get("written")
+        #: "unconfirmed" after a failed write: nobody knows whether the reset was sent.
         reset = jlink.get("reset")
         return plan_.Facts(
             write=plan_.Write.NOTHING if wrote == "nothing" else (
                 plan_.Write.GOOD if self.good else plan_.Write.UNSURE),
-            reset=plan_.Reset.SEEN if reset == "pin-reset" or jlink.get("resetConfirmedBy") else (
-                plan_.Reset.UNSEEN if reset == "unconfirmed" else plan_.Reset.NONE),
+            reset_sent=reset == "pin-reset" or "resetConfirmedBy" in jlink
+            or (jlink.get("failedWrite") or {}).get("reset") == "sent" or self.good and reset == "unconfirmed",
             reachable=not (
                 jlink_may_run(self._ctx) or messages.STOP_CHIP in stops or messages.STOP_SIGNAL in stops
                 or guard.probe is not None and guard.probe.tripped
                 or guard.record is not None and guard.record.jlink_may_run),
             halted_before=self._halted_before, by_tan=self._by_tan, earlier_open=self._earlier_open(),
-            runs_from_write=self._runs_from_write(jlink))
+            restarted=reset == "unconfirmed" or jlink_may_run(self._ctx)
+            or self._ctx.sessions.may_have_restarted(self._since))
 
-    def _runs_from_write(self, jlink: dict[str, Any]) -> bool | None:
-        """`--raw` reads no boot list, so tan does not know it there. `flash_watchdog.note_hp` looks only when
-        it is proven that J-Link halts the M55-HE."""
-        if jlink.get("runsFromTheWrite"):
-            return True
-        looked = (jlink.get("haltCheck", {}).get("coreProof") or {}).get("core") == core_proof.CORES[0]
-        return False if looked and self._block().get("startedByList") is not None else None
+    def _after_reset(self, facts: plan_.Facts) -> tuple[plan_.End, plan_.Why | None]:
+        """One READ says whether the reset has started the core. When it has not, and tan may let the core go
+        on: RELEASE, and one more READ."""
+        port = self._port
+        assert port is not None
+
+        def look() -> core.State:
+            return self._session(READ, core.read_steps(port), core.judge_end).state
+
+        try:
+            now = look()
+            end, why = plan_.at_end(facts, now)
+            if end is plan_.End.RELEASE:
+                freed = self._session(RELEASE, core.release_steps(port), core.judge_release, Only.HALTS)
+                if freed.state is core.State.FREE and look() is core.State.FREE:
+                    return plan_.End.RUNS, None
+                self._ctx.sessions.failed()
+                return plan_.End.UNKNOWN, plan_.Why.RELEASE_FAILED
+        except (Refused, OSError):
+            return plan_.at_end(facts, core.State.NOT_PROVEN)
+        if now is core.State.NOT_PROVEN:
+            self._ctx.sessions.failed()
+        return end, why
 
     def _release(self) -> plan_.Why | None:
         """`None`: the core goes on. RELEASE writes, so a READ must first prove that this core is held."""
@@ -229,18 +315,17 @@ class OtherCore:
             held = self._session(READ, core.read_steps(port), core.judge_held)
             if held.state is core.State.HELD:
                 held = self._session(RELEASE, core.release_steps(port), core.judge_release, Only.HALTS)
-        except Refused:
+        except (Refused, OSError):
             return plan_.Why.NO_SESSION
         if held.state is not core.State.FREE:
             self._ctx.sessions.failed()
             return plan_.Why.RELEASE_FAILED
-        self._goes_on()
         return None
 
     def _goes_on(self) -> None:
         self._may_be_halted = self._holding = False
         self._show(released=True)
-        other_core_notes.clear(jlink_notes.probe_names(self._guard.probe))
+        other_core_notes.clear(jlink_notes.probe_names(self._guard.probe), self._note)
         flash_stopped.other_core(None)
 
     # ── one session ─────────────────────────────────────────────────────────
@@ -331,8 +416,14 @@ def notes(entry: Any) -> list[Issue]:
     state, reason = found.get("state"), found.get("reason")
     if _wrote(jlink):
         said = None
-        if state == Held.NOT_STOPPED:
+        if reason == plan_.CORE_NOT_KNOWN:
+            said = words.core_not_known()
+        elif reason == plan_.JLINK_HALTS_IT:
+            said = words.jlink_halted_it(found["core"], plan_.writes_with(found["core"]))
+        elif state == Held.NOT_STOPPED:
             said = words.went_on(found["core"], reason)
+        elif state == Held.NOT_HELD and reason == plan_.RESET_IN_WRITE:
+            said = words.reset_in_write(found["core"])
         elif state == Held.NOT_HELD and reason in set(board.Port) and not _quiet(found):
             said = words.not_held(found["core"], board.Port(reason), found.get("startedByList"))
         if said:
@@ -341,5 +432,5 @@ def notes(entry: Any) -> list[Issue]:
         earlier = any(not r["writeGood"] for r in (jlink.get("openBackups") or {}).get("records", ()))
         out.append(Issue("flash.other-core-left-halted", "warning", f"{entry.id}: " + words.left_halted(
             found["core"], plan_.Why(why), earlier and not (_wrote(jlink) and entry.status == "ok"),
-            not _wrote(jlink))))
+            not _wrote(jlink), bool(found.get("stayedHalted")))))
     return out

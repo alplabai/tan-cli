@@ -12,6 +12,7 @@ from typing import Any
 
 from tan.core import dhcsr
 from tan.core import other_core_board as board
+from tan.core.core_proof import CORES
 from tan.core.other_core import Result, State
 
 
@@ -67,6 +68,18 @@ def is_held(jlink: Mapping[str, Any]) -> bool:
     return (jlink.get("otherCore") or {}).get("state") == Held.HELD
 
 
+def probe_core(jlink: Mapping[str, Any]) -> str:
+    """The `--core` for each `tan probe` command that tan names after a write: the core that writes, because a
+    session on the other one can let it go on. Empty where tan knows no debug port of the other core."""
+    core = (jlink.get("otherCore") or {}).get("core")
+    return f" --core {writes_with(core)}" if core else ""
+
+
+def writes_with(core: str) -> str:
+    """The M55 that is not `core`."""
+    return next(name for name in CORES if name != core)
+
+
 def starts_it(core: str, listed: Iterable[str | None] | None) -> bool | None:
     """Does the boot list of the board start a program on `core`? `listed`: the cores of the programs that it
     starts. `None`: tan has not read a good list."""
@@ -84,17 +97,11 @@ class Write(StrEnum):
     UNSURE = "unsure"
 
 
-class Reset(StrEnum):
-    #: the write session has none
-    NONE = "none"
-    SEEN = "seen"
-    #: sent, but nothing shows that it came
-    UNSEEN = "unseen"
-
-
 class End(StrEnum):
-    #: the reset has started the core
-    BY_RESET = "by-reset"
+    #: the reset was sent: one READ of the port, and then `at_end` once more with its answer
+    LOOK = "look"
+    #: that READ shows that the core runs
+    RUNS = "runs"
     #: tan lets it go on
     RELEASE = "release"
     STAYS = "stays"
@@ -108,8 +115,7 @@ class Why(StrEnum):
     WRITE_NOT_GOOD = "write-not-good"
     EARLIER_WRITE = "earlier-write-open"
     HALTED_BEFORE = "halted-before-tan"
-    RUNS_FROM_WRITE = "runs-from-the-write"
-    PLACE_NOT_KNOWN = "program-place-not-known"
+    NO_RESET = "no-reset"
     RESET_NOT_SEEN = "reset-not-seen"
     NO_SESSION = "no-session-possible"
     RELEASE_FAILED = "release-failed"
@@ -120,7 +126,8 @@ class Facts:
     """At the end of an entry in which tan sent HOLD."""
 
     write: Write
-    reset: Reset = Reset.NONE
+    #: after the write. That does not show that it started this core.
+    reset_sent: bool = False
     #: J-Link has ended, and the board and the probe are still the same
     reachable: bool = True
     #: the core was halted before the first HOLD
@@ -129,30 +136,52 @@ class Facts:
     by_tan: bool = False
     #: an earlier write of this board did not end well
     earlier_open: bool = False
-    #: the program of the core lies in the written sectors. `None`: tan does not know
-    runs_from_write: bool | None = None
+    #: the board may have restarted on its own since the core was last proven to be halted, or still can,
+    #: because J-Link was stopped, crashed, or may still run
+    restarted: bool = False
 
 
-def at_end(facts: Facts) -> tuple[End, Why | None]:
-    if facts.write is not Write.NOTHING and facts.reset is Reset.SEEN and board.PIN_RESET_FREES:
-        return End.BY_RESET, None
+#: `jlink.otherCore.reason` when J-Link connected under reset in the write session. That came after the proof
+#: that the core is halted, so the core can have run while J-Link wrote.
+RESET_IN_WRITE = "reset-in-the-write-session"
+
+
+#: The same when J-Link halts the core that tan holds, so it does not halt the one that the device names.
+JLINK_HALTS_IT = "jlink-halts-this-core"
+#: The same when the flash device names no core, and the halt check does not show which one J-Link halts.
+CORE_NOT_KNOWN = "core-of-the-write-not-known"
+
+
+def at_end(facts: Facts, now: State | None = None) -> tuple[End, Why | None]:
+    """After a write with a reset, only the port says whether the core runs, not that the reset was sent.
+    `now`: `other_core.judge_end` of that READ, or `NOT_PROVEN` when there was none. `STAYS` only when nothing
+    can have started the core again."""
+    if facts.write is not Write.NOTHING and facts.reset_sent and now is not State.HELD:
+        if now is State.FREE:
+            return End.RUNS, None
+        if now is None and facts.reachable:
+            return End.LOOK, None
+        return End.UNKNOWN, Why.RESET_NOT_SEEN if facts.write is Write.GOOD else Why.WRITE_NOT_GOOD
+    end, why = _of_a_halted_core(facts)
+    return End.UNKNOWN if end is End.STAYS and facts.restarted and now is None else end, why
+
+
+def _of_a_halted_core(facts: Facts) -> tuple[End, Why | None]:
+    """tan lets the core go on when nothing was written, or when a good write should have started it. After a
+    good write without a reset it stays halted: tan cannot prove that its program uses nothing of what changed,
+    also when no program in the boot list lies there, and a restart by it would undo what `--no-reset` asks
+    for."""
     if facts.write is Write.UNSURE:
         return End.STAYS, Why.WRITE_NOT_GOOD
-    if not facts.reachable:
-        return End.UNKNOWN, Why.NO_SESSION
-    if facts.write is Write.GOOD and facts.reset is not Reset.NONE:
-        return End.UNKNOWN, Why.RESET_NOT_SEEN
     if facts.halted_before and not facts.by_tan:
         return End.STAYS, Why.HALTED_BEFORE
     if facts.halted_before and facts.earlier_open:
         # An earlier tan had left it halted because of a write that is still not repaired.
         return End.STAYS, Why.EARLIER_WRITE
-    if facts.write is Write.NOTHING:
-        return End.RELEASE, None
-    if facts.runs_from_write is None:
-        return End.STAYS, Why.PLACE_NOT_KNOWN
-    return (End.STAYS, Why.RUNS_FROM_WRITE) if facts.runs_from_write else (End.RELEASE, None)
+    if facts.write is Write.GOOD and not facts.reset_sent:
+        return End.STAYS, Why.NO_RESET
+    return (End.RELEASE, None) if facts.reachable else (End.UNKNOWN, Why.NO_SESSION)
 
 
 #: Then a restart is no danger for the board, and the messages may name `tan reset`.
-RESET_IS_SAFE = frozenset({Why.RUNS_FROM_WRITE, Why.PLACE_NOT_KNOWN, Why.RESET_NOT_SEEN})
+RESET_IS_SAFE = frozenset({Why.NO_RESET, Why.RESET_NOT_SEEN})

@@ -189,7 +189,12 @@ def judge_read(port: Port, stdout: str, stderr: str, returncode: int) -> Result:
     ) if not good]
     wrong += [f"`{line}` was not confirmed" for line in found.unconfirmed]
     if wrong:
-        return Result(State.NOT_PROVEN, "; ".join(wrong), dpidr=dpidr, found=_instead(port, found))
+        instead = _instead(port, found)
+        if instead is Found.OTHER_SIZE:
+            size = size_kb(dtcmcr)
+            wrong.append(f"so its DTCM has {'no known size' if size is None else f'{size} KB'}, but the SDK metadata "
+                         f"of the module (without it: a measured E8) says {port.dtcm_kb:g} KB")
+        return Result(State.NOT_PROVEN, "; ".join(wrong), dpidr=dpidr, found=instead)
     return Result(State.PROVEN, dhcsr=word, dpidr=dpidr)
 
 
@@ -205,7 +210,9 @@ def _instead(port: Port, found: ap.Answers) -> Found:
     asked = (("idr", found.value("idr") == IDR), ("cpuid", found.value("cpuid") == M55_CPUID),
              ("dtcmcr", size_kb(found.value("dtcmcr") or 0) == port.dtcm_kb))
     wrong = [name for name, good in asked if not good]
-    return Found.ANOTHER if wrong and not any(found.silent(name) for name in wrong) else Found.UNCLEAR
+    if not wrong or any(found.value(name) is None or found.silent(name) for name in wrong):
+        return Found.UNCLEAR
+    return Found.OTHER_SIZE if wrong == ["dtcmcr"] else Found.ANOTHER
 
 
 def settle(looks: Sequence[Result]) -> Result | None:
@@ -227,11 +234,18 @@ def settle(looks: Sequence[Result]) -> Result | None:
 def judge_held(port: Port, stdout: str, stderr: str, returncode: int) -> Result:
     """The first READ after HOLD, or after the write: is this core still held? Everything but `HELD` stops
     a write, also a port that does not answer."""
+    look = judge_end(port, stdout, stderr, returncode)
+    if look.dhcsr is not None and look.dhcsr & dhcsr.S_RESET_ST:
+        return replace(look, state=State.NOT_PROVEN, reason=WAS_RESET, was_reset=True)
+    return look
+
+
+def judge_end(port: Port, stdout: str, stderr: str, returncode: int) -> Result:
+    """The READ after the reset at the end, and after the RELEASE that can follow: `FREE`, `HELD` or
+    `NOT_PROVEN`. Unlike in `judge_held`, a reset since the last look is no fault here."""
     look = judge_read(port, stdout, stderr, returncode)
     if look.state is not State.PROVEN:
         return replace(look, state=State.NOT_PROVEN)
-    if look.dhcsr & dhcsr.S_RESET_ST:
-        return replace(look, state=State.NOT_PROVEN, reason=WAS_RESET, was_reset=True)
     if dhcsr.proves_halt(look.dhcsr):
         return replace(look, state=State.HELD)
     free = not look.dhcsr & (dhcsr.C_HALT | dhcsr.S_HALT)

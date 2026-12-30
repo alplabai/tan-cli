@@ -3,7 +3,8 @@
 
 It is there before HOLD, so also when tan is killed, and goes when the core goes on or the board has restarted.
 The next tan command with this probe says it. It is about the probe: tan cannot know whether another board is
-connected to it now. So it never stops anything, and only DHCSR says whether the core is halted."""
+connected to it now. So it stops no write and no reset, and only DHCSR says whether the core is halted. It
+stops only a `tan probe` that would connect to the halted core (`refuses`)."""
 from __future__ import annotations
 
 import contextlib
@@ -19,6 +20,8 @@ from tan.commands.flash_old_records import may_be_open
 from tan.core import flash_backup as backup
 from tan.core import other_core_messages as messages
 from tan.core.jlink_probe import canon_serial
+from tan.core.other_core_plan import writes_with
+from tan.core.ram_run import E8_SILICON, PROVEN_PORTS
 
 _FOLDER = "other-core-notes"
 #: The files of this run, which tells its user about them itself.
@@ -43,15 +46,20 @@ def _folder() -> Path | None:
         return None
 
 
-def _save(note: Note) -> None:
-    """Without the note, the flash goes on: the warnings of this run do not need it."""
+def _save(note: Note) -> bool:
+    """Is it there? Without it the flash goes on: the warnings of this run do not need it."""
     part = note.path.with_name(f"{uuid.uuid4().hex}.tan-tmp")
-    with contextlib.suppress(OSError):
+    try:
         os.makedirs(note.path.parent, mode=0o700, exist_ok=True)
         part.write_text(json.dumps({
             "serial": note.serial, "usbPath": note.usb_path, "core": note.core, "at": note.at,
             "resetSent": note.reset_sent}), encoding="ascii")
         os.replace(part, note.path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            part.unlink()
+        return False
+    return True
 
 
 def _read(path: Path) -> Note | None:
@@ -65,7 +73,7 @@ def _read(path: Path) -> Note | None:
 
 def of(names: jlink_notes.Names) -> list[Note]:
     """Those that can be about this probe, by the rule of `jlink_notes`: another serial number or another
-    USB path is another probe."""
+    USB path is another probe. Only for what tan says, and to refuse a session: see `sure`."""
     serial, usb_path, folder = canon_serial(names[0] or ""), names[1], _folder()
     with contextlib.suppress(OSError):
         found = [_read(path) for path in sorted(folder.glob("*.json"))] if folder is not None else []
@@ -75,18 +83,37 @@ def of(names: jlink_notes.Names) -> list[Note]:
     return []
 
 
-def halted(names: jlink_notes.Names, core: str) -> None:
-    """Before HOLD."""
-    clear(names)
+def sure(names: jlink_notes.Names, own: Path | None = None) -> list[Note]:
+    """Those that are about this very probe: the same serial number, or the same USB path when neither has a
+    serial number, or no name at all on both sides. `own`: the note of this entry, also when it was saved
+    before tan knew the probe. Only these tell tan what it may do, and only these are removed."""
+    serial, usb_path = canon_serial(names[0] or ""), names[1] or ""
+    return [n for n in of(names) if n.path == own or canon_serial(n.serial) == serial and (
+        bool(serial) or n.usb_path == usb_path)]
+
+
+def halted(names: jlink_notes.Names, core: str, own: Path | None = None) -> Path | None:
+    """Before HOLD. The older notes of this probe go only when the new one is there. `None`: it is not, and
+    tan has said so."""
     if (folder := _folder()) is not None:
-        _own.add(name := f"{uuid.uuid4().hex}.json")
-        _save(Note(folder / name, names[0] or "", names[1] or "", core, time.time()))
+        path = folder / f"{uuid.uuid4().hex}.json"
+        _own.add(path.name)
+        older = sure(names, own)
+        if _save(Note(path, names[0] or "", names[1] or "", core, time.time())):
+            _remove(older)
+            return path
+    jlink_notes._say(messages.no_note(core))
+    return None
 
 
-def clear(names: jlink_notes.Names) -> None:
-    for note in of(names):
+def _remove(notes: list[Note]) -> None:
+    for note in notes:
         with contextlib.suppress(OSError):
             note.path.unlink()
+
+
+def clear(names: jlink_notes.Names, own: Path | None = None) -> None:
+    _remove(sure(names, own))
 
 
 def reset_sent(names: jlink_notes.Names, seen: bool) -> None:
@@ -94,8 +121,18 @@ def reset_sent(names: jlink_notes.Names, seen: bool) -> None:
     if seen:
         clear(names)
         return
-    for note in of(names):
+    for note in sure(names):
         _save(replace(note, reset_sent=True))
+
+
+def refuses(names: jlink_notes.Names, address: int | None) -> str | None:
+    """Why `tan probe` must not connect: a core of this board is halted, and tan did not give J-Link the
+    port of the other one. `address`: the one that it gave, `None` when J-Link chooses."""
+    for note in of(names):
+        other = writes_with(note.core)
+        if not note.reset_sent and address != PROVEN_PORTS[E8_SILICON][other]:
+            return messages.probe_refused(note.core, other)
+    return None
 
 
 def say(names: jlink_notes.Names) -> None:
@@ -103,4 +140,5 @@ def say(names: jlink_notes.Names) -> None:
     for note in of(names)[-1:]:
         if not note.reset_sent and note.path.name not in _own:
             at = time.strftime("%Y-%m-%d %H:%M", time.localtime(note.at))
-            jlink_notes._say(messages.held_by_earlier(note.core, at, may_be_open(*names)))
+            doubt = None if note in sure(names) else str(note.path)
+            jlink_notes._say(messages.held_by_earlier(note.core, at, may_be_open(*names), doubt))

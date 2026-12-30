@@ -22,17 +22,19 @@ from __future__ import annotations
 import contextlib
 import sys
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import Any, Callable
 
 import typer
 
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_ram as fr
-from tan.commands import jlink_ended, probe_live
+from tan.commands import jlink_ended, other_core_notes, probe_live
 from tan.commands.build_output import resolve_metadata_sdk_root
 from tan.commands.flash_ram_halt import without_restart
 from tan.commands.jlink_runner import (
     LISTING,
+    OTHER_CORE_HELD,
     STILL_RUNNING,
     JlinkRunner,
     Job,
@@ -343,6 +345,8 @@ def session_issue(run: _Run, res: js.SessionResult, what: str, read: bool) -> Is
         text = res.message() or res.problem or ""
         if refusal(run.jlink.guard) == STILL_RUNNING:
             return Issue("flash.jlink-still-running", "error", text)
+        if refusal(run.jlink.guard) == OTHER_CORE_HELD:
+            return Issue("probe.other-core-held", "error", text)
         return Issue(f"flash.probe-{refusal(run.jlink.guard)}", "error", text)
     if res.outcome is Outcome.PROBE_CHANGED:
         return Issue("flash.probe-verify-failed", "error", res.message() or "")
@@ -570,6 +574,9 @@ def _run(
     if not isinstance(run, _Run):
         return run
     run.attach, run.where = attach, (project_dir, sdk_root)
+    if verb != "identify" or attach:  # it connects to a core
+        given = (run.report["apPin"] or {}).get("address")
+        run.jlink.refuses = partial(other_core_notes.refuses, address=given and int(given, 16))
     with contextlib.closing(run.jlink):
         return _verb(run, target)
 

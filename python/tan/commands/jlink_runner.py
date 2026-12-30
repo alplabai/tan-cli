@@ -201,6 +201,8 @@ class JlinkRunner:
     notes: list[str] = field(default_factory=list)
     #: the lock of the probe, from the first session to `close` (`jlink_lease.Lease`)
     lease: Any = None
+    #: why the sessions of this command must not start, from the names of the probe that tan has found
+    refuses: Callable[[Any], str | None] | None = None
     #: tan stopped a J-Link of this run at some time
     killed: bool = False
     #: the first answer to `exec DisableAutoUpdateFW` in this run that tan does not know
@@ -259,7 +261,7 @@ class JlinkRunner:
             number = job.first_try + tries - 1
             again = {1: "", 2: " (retry)"}.get(number, f" (retry {number - 1})")
             label = f"{job.label}{again}"
-            stop = self._verify(label) or self._leased(label)
+            stop = self._verify(label) or self._leased(label) or self._held()
             if stop is not None and stop.late and result is not None:
                 # No time for the repeat: what went wrong is how the attempt before it ended.
                 if self.guard is not None:
@@ -388,6 +390,15 @@ class JlinkRunner:
                    Outcome.JLINK_NOT_STOPPED}.get(refused.code, Outcome.PROBE_LOST)
         self._row(f"{js.CHECK_BEFORE}{label}", Kind.IDENTIFY, 1, outcome)
         return _Check(outcome, refused.code, refused.message)
+
+    def _held(self) -> _Check | None:
+        """`refuses`. With the lock of the probe, so no flash can halt a core after it. The probe itself is
+        fine, so this has no row of its own."""
+        said = self.refuses(self._names()) if self.refuses is not None and self.guard is not None else None
+        if said is None:
+            return None
+        self.guard.tripped, self.guard.tripped_code = said, OTHER_CORE_HELD
+        return _Check(Outcome.FAILED, OTHER_CORE_HELD, said)
 
     def close(self) -> None:
         """The command starts no J-Link any more: others may use the probe."""
@@ -617,6 +628,8 @@ def refusal(guard: Any) -> str:
 
 #: The end while the J-Link of an earlier command runs: the code is `flash.jlink-still-running`.
 STILL_RUNNING = "still-running"
+#: The end while tan holds a core of the board (`JlinkRunner.refuses`): the code is `probe.other-core-held`.
+OTHER_CORE_HELD = "other-core-held"
 
 
 def _tell(text: str) -> None:

@@ -189,14 +189,21 @@ def _note() -> str | None:
     if _was_cut:
         return _without_jlink
     if _write is None:
-        return None
+        return _still_held(None).strip() or None
     off = {State.NOTHING: LEFT_OFF, State.WRITTEN: f" {STAYS_OFF}"} if _watchdog_off else {}
     if not _off_is_proven:
         off = dict.fromkeys(off, MAY_BE_OFF)
     return messages.stopped(_write) + off.get(_write.state, "") + _still_held(_write.state)
 
 
-def _still_held(state: State) -> str:
+def say_still_held() -> None:
+    """An exception ends tan while it holds the other M55."""
+    if text := _still_held(_write.state if _write else None):
+        say(text.strip())
+
+
+def _still_held(state: State | None) -> str:
+    """`None`: nobody knows what was written."""
     if _other_core is None:
         return ""
     core, earlier_open = _other_core

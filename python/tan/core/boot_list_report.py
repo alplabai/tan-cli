@@ -173,17 +173,19 @@ CHANGED = ("The boot list could not be read reliably: it changed while tan read 
            "no program writes it, then run the command again.")
 
 
-def _dump_command(start: int, end: int) -> str:
-    return f"`tan probe dump {hex_addr(start)} 0x{end - start:X} --out FILE`"
+def _dump_command(start: int, end: int, core: str | None) -> str:
+    return (f"`tan probe dump {hex_addr(start)} 0x{end - start:X} --out FILE"
+            f"{f' --core {core}' if core else ''}`")
 
 
-def bad_list_message(table: AtocTable, region: AtocRegion) -> str:
-    """For `damaged`, `unknown-format` and `unreadable`: what is wrong, and what to do."""
+def bad_list_message(table: AtocTable, region: AtocRegion, core: str | None = None) -> str:
+    """For `damaged`, `unknown-format` and `unreadable`: what is wrong, and what to do. `core`: the `--core`
+    of this command."""
     if table.state == DAMAGED:
         head = "There is no valid boot list" if table.reason == _BLANK_END else "The boot list is damaged"
         return (f"{head}: {table.reason}. Run the command again to rule out a read error. If the "
                 "result is the same, save the memory with "
-                f"{_dump_command(region.mram_start, region.end)}. Then write a complete package with "
+                f"{_dump_command(region.mram_start, region.end, core)}. Then write a complete package with "
                 "all programs of this board. `tan flash` writes only the programs of your project, "
                 "and others, for example Linux, would no longer start.")
     if table.state == UNREADABLE:
@@ -191,4 +193,4 @@ def bad_list_message(table: AtocTable, region: AtocRegion) -> str:
     return ("The board has a boot list that tan cannot check: its format is new to tan, or the list is "
             f"damaged: {table.reason}. Run the command again to rule out a read error. If the result is "
             "the same, update tan. If that does not help, report it with the file from "
-            f"{_dump_command(region.atoc_start, region.end)}.")
+            f"{_dump_command(region.atoc_start, region.end, core)}.")
