@@ -24,7 +24,7 @@ from tan.commands import flash_detached, flash_stopped, jlink_notes, jlink_proce
 from tan.commands import jlink_detached as jd
 from tan.core import jlink_session as js
 from tan.core.jlink_probe import urb_count
-from tan.core.jlink_read_script import refuse_others
+from tan.core.jlink_read_script import Only, refuse_others
 from tan.core.jlink_stop_messages import interrupted
 
 #: After this time, tan says what it waits for. A good list took at most 3.6 s in 400 trials.
@@ -75,11 +75,12 @@ def _watch(script: str, guard: Any) -> jlink_process.HangWatch | None:
 def run(
     argv: Sequence[str], script: str, timeout: float, exe: str, guard: Any = None,
     cwd: str | None = None, *, listing: bool = False, script_prefix: str = "tan-flash-",
+    only: Only = Only.READS,
 ) -> ReadOutcome:
-    """One session. `ValueError`: `script` has a command that a read session does not need. `listing`:
+    """One session. `ValueError`: `script` has a command that `only` does not need. `listing`:
     it does not touch the board, and leaves no note unless tan must not stop it."""
     script = script if listing else _pinned(script, guard)
-    refuse_others(script)
+    refuse_others(script, only=only)
     env = dict(guard.env() or {}) if guard is not None else {}
     what = "which lists the probes. A try takes" if listing else (
         f"in the {getattr(guard, 'before', None) or 'session that only reads'}. It takes")

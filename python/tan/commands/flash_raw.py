@@ -317,6 +317,7 @@ def _locked_write(raw: _Raw, sized: list[RawSpec]) -> tuple[int, Any, list[str]]
                 raw.inputs, raw.ctx, raw.guard, raw.exe, facts, raw.report, RAW_WORDING)
             if refusal is not None:
                 return refused(refusal, None)
+            sectors.other.hold(raw.plan, RAW_WORDING)
             refusal = write_guard.check_halt(
                 raw.plan, raw.ctx, raw.guard, raw.exe, raw.entry_id, raw.report, RAW_WORDING)
             if refusal is not None:
@@ -329,6 +330,7 @@ def _locked_write(raw: _Raw, sized: list[RawSpec]) -> tuple[int, Any, list[str]]
             raw = replace(raw, plan=flash_watchdog.armed(
                 replace(raw.plan, jlink_script=raw_script(raw.preamble, copies)), raw.ctx,
                 raw.report["jlink"], folder))
+            sectors.other.check()
             sectors.save_mark(
                 [(Region("raw", s.address, s.size), Path(s.path).read_bytes()) for s in copies])
         except sector_guard.Refused as err:

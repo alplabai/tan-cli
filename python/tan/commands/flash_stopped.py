@@ -21,6 +21,7 @@ from tan.commands.jlink_detached import End
 from tan.core import flow_d_messages as messages
 from tan.core import interrupt_note, long_write_messages
 from tan.core.flow_d_messages import State, Write
+from tan.core.other_core_messages import stopped_while_held
 from tan.core.watchdog import LEFT_OFF, MAY_BE_OFF, STAYS_OFF
 from tan.envelope import Issue
 
@@ -39,6 +40,8 @@ _was_cut = False
 _watchdog_off = False
 #: A gate has proven that (`tan.core.watchdog`).
 _off_is_proven = False
+#: The M55 that tan holds, or left halted, and whether an earlier flash of this board is open.
+_other_core: tuple[str, bool] | None = None
 
 
 def write_starts(folder: str | None = None, log: str | None = None) -> None:
@@ -63,6 +66,12 @@ def watchdog(off: bool | None, earlier_open: bool, proven: bool) -> None:
     global _watchdog_off, _off_is_proven
     if off is not None:
         _watchdog_off, _off_is_proven = off and not earlier_open, proven
+
+
+def other_core(core: str | None, earlier_open: bool = False) -> None:
+    """tan sends HOLD to `core` now (`flash_other_core`). `None`: it goes on."""
+    global _other_core
+    _other_core = (core, earlier_open) if core else None
 
 
 def judged(outcome: Any, verdict: Any) -> None:
@@ -155,6 +164,7 @@ def run(what: Callable[..., Any], **options: Any) -> Any:
     """`what(**options)`, the whole run. A signal that ends it leaves its text on stderr, and
     Ctrl-C also in the JSON output."""
     global _write, _watchdog_off, _without_jlink, _was_cut
+    other_core(None)
     _write = None if options.get("ram") or options.get("dry_run") else Write(State.NOTHING)
     _watchdog_off, _without_jlink, _was_cut = False, None, False
     _heard.clear()
@@ -183,7 +193,14 @@ def _note() -> str | None:
     off = {State.NOTHING: LEFT_OFF, State.WRITTEN: f" {STAYS_OFF}"} if _watchdog_off else {}
     if not _off_is_proven:
         off = dict.fromkeys(off, MAY_BE_OFF)
-    return messages.stopped(_write) + off.get(_write.state, "")
+    return messages.stopped(_write) + off.get(_write.state, "") + _still_held(_write.state)
+
+
+def _still_held(state: State) -> str:
+    if _other_core is None:
+        return ""
+    core, earlier_open = _other_core
+    return stopped_while_held(core, state in (State.NOTHING, State.WRITTEN) and not earlier_open)
 
 
 @contextlib.contextmanager

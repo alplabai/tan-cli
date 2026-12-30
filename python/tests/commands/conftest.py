@@ -17,8 +17,8 @@ import uuid
 import pytest
 
 from tan.commands import (
-    flash_cmd, flash_detached, flash_jlink, flash_raw, flash_sector_guard, flash_stopped,
-    flash_west, jlink_running,
+    flash_cmd, flash_detached, flash_jlink, flash_other_core, flash_raw, flash_sector_guard,
+    flash_stopped, flash_west, jlink_running,
 )
 from tan.commands import jlink_detached as jd
 from tan.commands import jlink_notes, jlink_runner
@@ -40,6 +40,13 @@ def _no_write_of_another_test(monkeypatch):
     monkeypatch.setattr(flash_stopped, "_heard", [])
     monkeypatch.setattr(flash_stopped, "_without_jlink", None)
     monkeypatch.setattr(flash_stopped, "_was_cut", False)
+
+
+@pytest.fixture(autouse=True)
+def _boards_without_the_port_of_the_other_core(request, monkeypatch):
+    """tan-cli#1825: the simulated boards of these tests have one core. `test_flash_other_core*` have two."""
+    if not request.module.__name__.rpartition(".")[2].startswith("test_flash_other_core"):
+        monkeypatch.setattr(flash_other_core, "port_of", lambda _ctx, _device: None)
 
 
 class _FakeProcess:

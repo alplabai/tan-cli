@@ -23,6 +23,7 @@ from typing import Any
 
 from tan.commands import flash_old_records as old_records
 from tan.commands import flash_detached, jlink_detached, jlink_notes, jlink_program, jlink_running
+from tan.commands import other_core_notes
 from tan.commands.jlink_runner import STILL_RUNNING
 from tan.core import flash_backup as backup
 from tan.core import jlink_lease_messages as messages
@@ -165,6 +166,8 @@ class Lease:
         if not jlink_notes.rest(self.guard, self.jlink_exe):
             return Refusal(CODE_VERIFY_FAILED, messages.for_a_reader(
                 jlink_notes.messages.probe_not_stable()))
+        if self.holder.command != "tan reset":  # it starts the core again
+            other_core_notes.say(names)
         return None
 
     def _earlier_write(self, store: Path, names: jlink_notes.Names) -> str | None:

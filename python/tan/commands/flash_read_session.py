@@ -92,15 +92,15 @@ def _repeats(session: str, outcome: Any, found: Judged, tries: int) -> bool:
 
 def repeated(
     run: Callable[[], Any], session: str, script: str, ctx: Any, entry_id: str,
-    block: dict[str, Any], guard: Any = None, expected: str | None = None,
+    block: dict[str, Any], guard: Any = None, expected: str | None = None, only: Only = Only.READS,
 ) -> Any:
     """The outcome of `run()`, or of the last `run()` when J-Link crashed in the ones before
     (`_repeats`). Each one waits until the probe is stable when the J-Link before it was stopped or
     crashed. `ctx.sessions` has all of them, and `block["sessionRetries"]` those before the last.
     `None` from `run()`: no J-Link was started. `expected`: the chip ID, when `block` does not have the
     result of the chip ID check yet. Raises `NotAllowed` before the first one when `script` has a command
-    that a read session does not need (`or_not_started`)."""
-    refuse_others(script, session)
+    that `only` does not need (`or_not_started`)."""
+    refuse_others(script, session, only)
     # `block` can be the empty one of a read after a failed write.
     checked = next((b for b in (block, getattr(guard, "block", None) or {}) if "idCheck" in b), {})
     if guard is not None:
@@ -137,7 +137,7 @@ def repeated(
             block["probeBusy"] = session  # the user gets a warning (`flash_sector_guard.notes`)
         return outcome
 
-    return jr.tried(Only.READS, once, crashed_or_hung, more)[0]
+    return jr.tried(only, once, crashed_or_hung, more)[0]
 
 
 def or_not_started(run: Callable[[], Any], session: str, script: str, ctx: Any) -> Any:

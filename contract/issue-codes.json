@@ -2404,7 +2404,31 @@
       "severity": "warning",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_watchdog.py",
-      "note": "Added by tan-cli#1754. EMISSION CONDITION: a Flow D write that halts another core than the M55-HP, and the boot list that tan read from the board has a program that the M55-HP runs in place (no load address) from a 16 KiB sector of this write (data.entries[].jlink.runsFromTheWrite has the names). tan does not halt that core. It does not stop the write, and is not there when tan wrote nothing. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added by tan-cli#1754. EMISSION CONDITION: a Flow D write that halts another core than the M55-HP, and the boot list that tan read from the board has a program that the M55-HP runs in place (no load address) from a 16 KiB sector of this write (data.entries[].jlink.runsFromTheWrite has the names). Since tan-cli#1825 not when tan held that core during the write (data.entries[].jlink.otherCore.state is `held`). It does not stop the write, and is not there when tan wrote nothing. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.other-core-not-stopped",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_sector_guard.py",
+      "note": "Added by tan-cli#1825. EMISSION CONDITION: before a Flow D write or `tan flash --raw` on an Alif Ensemble E8, tan could not prove that the M55 that J-Link does not halt is halted: it did not halt, was reset, stopped answering after the halt, or its debug port gave no clear answer (data.entries[].jlink.otherCore.state is `not-stopped`, `reason` says why). tan wrote nothing and starts no other entry. Not there when an earlier flash of this board is still open: then tan writes and warns with `flash.other-core-not-held`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.other-core-not-held",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_other_core.py",
+      "note": "Added by tan-cli#1825. EMISSION CONDITION: tan started a Flow D write or a `tan flash --raw` write on an Alif Ensemble E8 without a proof that the other M55 was halted. Either nothing, or something else, answered at its debug port (data.entries[].jlink.otherCore.state is `not-held`) and the boot list of the board starts a program on that core or was not read, which is always so for `--raw`; or the core did not halt (`not-stopped`) and an earlier flash of this board was open. It does not say that the core was running. It does not stop the write, and is not there when tan wrote nothing. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.other-core-left-halted",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_other_core.py",
+      "note": "Added by tan-cli#1825. EMISSION CONDITION: tan halted the other M55 of an Alif Ensemble E8 for a Flow D write or `tan flash --raw`, and at the end of the entry that core stays halted or may be halted (data.entries[].jlink.otherCore.leftHalted says why). The message names `tan reset` only when no write of the board can be incomplete. After a failed or unknown write it says to keep the board switched on, not to reset it, and to run the same command again. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.watchdog-off",
