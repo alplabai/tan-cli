@@ -67,7 +67,9 @@ def used_memory(elf: ElfImage, data: bytes, image: RamImage) -> list[Span]:
     # The stack grows down, so the first word is below the initial SP.
     stack = (max(image.initial_sp - 4, 0), image.initial_sp)
     sections = allocated_sections(data) or []
-    return [*run, *load, *sections, (image.base, image.base + image.size), stack]
+    # tan clears it (`ram_console_clear`), and only a symbol may name it.
+    console = [(image.console[0], sum(image.console))] if image.console else []
+    return [*run, *load, *sections, *console, (image.base, image.base + image.size), stack]
 
 
 def outside(used: Iterable[Span], own: Sequence[Span]) -> tuple[Span, ...]:

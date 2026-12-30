@@ -239,6 +239,8 @@ def _session_problem(transcript: str, image: RamImage, stderr: str) -> str | Non
             "J-Link reported a reset or halt problem in the load session, which must not reset "
             f"the target: `{reset}`"
         )
-    if SKIPPED_RESET not in transcript:
+    # In each answer: a script with a RAM console has more than one `loadbin` (tan-cli#1693).
+    if any(SKIPPED_RESET not in "\n".join(said) for command, said in _answers(transcript)
+           if command.startswith("loadbin ")):
         return f"J-Link did not say `{SKIPPED_RESET}`, so `loadbin` may have reset the target"
     return vector_problem(transcript, image)

@@ -21,10 +21,10 @@ CRASHED = ("ram_run[m55_he]: The program was loaded and started, but then it cra
            "stays in the exception UsageFault{}. Correct the program, then run `tan reset` and load "
            "it again.")
 SAID = ("; the RAM console has "
-        "`>>> ZEPHYR FATAL ERROR 2: Stack overflow on CPU 0`, which can be from an earlier program")
+        "`>>> ZEPHYR FATAL ERROR 2: Stack overflow on CPU 0`")
 STOPPED = ("ram_run[m55_he]: The program was loaded and started, but then it stopped with a kernel "
-           "panic or a failed assert; the RAM console has `{}`, which can be from an earlier "
-           "program. Correct the program, then run `tan reset` and load it again.")
+           "panic or a failed assert; the RAM console has `{}`. "
+           "Correct the program, then run `tan reset` and load it again.")
 PANIC = b">>> ZEPHYR FATAL ERROR 4: Kernel panic on CPU 0\r\n"
 ASSERT = b"ASSERTION FAIL [p] @ a.c:12\r\n>>> ZEPHYR FATAL ERROR 4: x\r\n"
 
@@ -94,7 +94,7 @@ def test_a_panic_in_an_interrupt_is_a_hard_fault_with_a_decode_command(tmp_path,
     assert entry["message"] == (
         "ram_run[m55_he]: The program was loaded and started, but then it crashed: the core stays in "
         "the exception HardFault; the RAM console has `>>> ZEPHYR FATAL ERROR 4: Kernel panic on "
-        "CPU 0`, which can be from an earlier program. Correct the program (`tan faultdecode --cfsr 0x00000000 --hfsr "
+        "CPU 0`. Correct the program (`tan faultdecode --cfsr 0x00000000 --hfsr "
         "0x40000000` explains the fault registers, which can also hold an older fault), then run "
         "`tan reset` and load it again.")
 
@@ -104,14 +104,11 @@ QUOTED = "; the RAM console has `>>> ZEPHYR FATAL ERROR 2: Stack overflow on CPU
 
 
 @pytest.mark.parametrize("core,said", [
-    (THREAD, "but the core is not in a fault, so the line can be from an earlier program"),
-    # a fault that ended one thread
-    ((0x00000806, 0),
-     "but the core is not in a fault, so the line can be from an earlier program"),
-    (SYSTICK,
-     "but the core is not in a fault (it is in SysTick), so the line can be from an earlier program"),
+    (THREAD, "but the core is not in a fault"),
+    ((0x00000806, 0), "but the core is not in a fault"),  # a fault that ended one thread
+    (SYSTICK, "but the core is not in a fault (it is in SysTick)"),
     ((0x00400000, 0x0440F80B),  # a system call that one read met
-     "but the core is not in a fault (it is in SVCall), so the line can be from an earlier program"),
+     "but the core is not in a fault (it is in SVCall)"),
     ((0x00000002, 0x00000002),
      "and the core is in NMI, which alone does not prove a crash"),
     ((0, 0x00000803), "and the core was in HardFault in the last of two reads, which alone does "
@@ -141,8 +138,8 @@ def test_a_core_that_cannot_be_read_keeps_the_result(tmp_path, monkeypatch, read
     assert rc == 0, (entry["message"], issues)
     assert "coreAtConsoleRead" not in entry["ram"]
     assert entry["message"].endswith(
-        f"{QUOTED}but tan could not read the core, so it cannot tell whether this program crashed or "
-        "the line is from an earlier program; check the console text")
+        f"{QUOTED}but tan could not read the core, so it cannot tell whether this program crashed; "
+        "check the console text")
     assert "ZEPHYR FATAL ERROR 2" in entry["ramConsole"]["text"]
     assert data["connection"]["cause"] is None and jl.order.count("read") == 1
 
@@ -247,20 +244,65 @@ def test_a_fault_of_another_program_is_no_crash_of_this_one(tmp_path, monkeypatc
     assert "coreAtConsoleRead" not in data["entries"][0]["ram"]
 
 
-@pytest.mark.parametrize("core", [THREAD, USAGE_FAULT])
+RESET = (
+    "ram_run[m55_he]: the image was loaded and started, but J-Link reset the board, or may have reset it, to "
+    "read the RAM console. So its text can be from the program in the flash memory, and this run has no "
+    "result. Run the command again. If it happens again, check whether the image sleeps or switches the "
+    "debug connection off: J-Link then cannot connect without a reset.")
+
+
+@pytest.mark.parametrize("core", [THREAD, SVCALL, USAGE_FAULT])
 @pytest.mark.parametrize("line", [UNDER_RESET, "Using fallback: Reset pin.\n"])
-def test_a_board_that_jlink_reset_says_nothing_about_the_program(tmp_path, monkeypatch, core, line):
-    """After a reset the core runs what is in the flash memory."""
+@pytest.mark.parametrize("console", [FATAL, b"RESULT PASS\n", b"RESULT FAIL: 1\n", b"hello\n"])
+@pytest.mark.parametrize("left", [b"", b"old"])
+def test_a_board_that_jlink_reset_says_nothing_about_the_program(
+        tmp_path, monkeypatch, core, line, console, left):
+    """After a reset the core runs what is in the flash memory, so the text can be from that program
+    (tan-cli#1693)."""
     _setup(tmp_path, monkeypatch)
-    jl = FakeJlink(monkeypatch, core=core, console=FATAL)
+    jl = FakeJlink(monkeypatch, core=core, console=console, left=left)
     _change_read(monkeypatch, jl, _ended(0, line))
     rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
     entry = data["entries"][0]
-    assert rc == 0 and "coreAtConsoleRead" not in entry["ram"]
-    assert "flash.ram-reset-fallback" in _codes(issues)
-    assert entry["message"].endswith(
-        f"{QUOTED}but J-Link reset the board to connect, so tan cannot tell whether this program "
-        "crashed or the line is from an earlier program; check the console text")
+    assert rc == 1 and "coreAtConsoleRead" not in entry["ram"]
+    assert _codes(issues)[0] == "flash.ram-failed" and "flash.ram-reset-fallback" in _codes(issues)
+    assert entry["status"] == "failed" and entry["message"] == RESET
+    assert entry["ram"]["loaded"] and entry["ram"]["started"]
+    found = entry["ramConsole"]
+    assert (found["result"], found["resultLine"]) == (None, None) and found["text"].startswith(
+        console.decode().split("\r")[0].strip())
+
+
+def test_a_reset_and_an_empty_console_only_warn(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    _change_read(monkeypatch, FakeJlink(monkeypatch, console=b""), _ended(0, UNDER_RESET))
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
+    assert rc == 0 and data["entries"][0]["ramConsole"]["result"] is None
+    assert {"flash.ram-console-empty", "flash.ram-reset-fallback"} <= set(_codes(issues))
+
+
+@pytest.mark.parametrize("read_rc", [0, 139])
+def test_an_old_error_line_makes_no_crash_of_a_system_call(tmp_path, monkeypatch, read_rc):
+    """tan-cli#1693: tan did not prove that it cleared the RAM console, so the line proves nothing."""
+    _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch, core=SVCALL, console=PANIC, left=b"old")
+    _change_read(monkeypatch, jl, lambda out: Spawned(stdout=out.stdout, returncode=read_rc))
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
+    assert rc == 1 and _codes(issues)[0] == "flash.ram-failed" and CODE not in _codes(issues)
+    entry = data["entries"][0]
+    assert ("does not prove that the RAM console was cleared" if read_rc == 0 else
+            "the RAM console read failed") in entry["message"]
+    assert not (entry["ram"].get("coreAtConsoleRead") or {}).get("crashed")
+
+
+@pytest.mark.parametrize("console, said", [
+    (b"", ""), (FATAL, f"{SAID}, which can be from an earlier program")])
+def test_a_fault_is_a_crash_also_when_the_console_can_be_old(tmp_path, monkeypatch, console, said):
+    _setup(tmp_path, monkeypatch)
+    FakeJlink(monkeypatch, core=USAGE_FAULT, console=console, left=b"old")
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
+    assert rc == 1 and _codes(issues)[0] == CODE
+    assert data["entries"][0]["message"] == CRASHED.format(said)
 
 
 def test_a_core_in_nmi_is_told_without_a_fatal_error_too(tmp_path, monkeypatch):

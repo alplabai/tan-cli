@@ -19,6 +19,7 @@ from tan.core.jlink_probe import JLinkProbe
 from tests.commands import jlink_double
 from tests.core.jlink_pin import honour_pin
 from tests.core.ram_cache_transcripts import GEOMETRY, with_caches
+from tests.core.ram_console_answers import with_clears
 from tests.core.ram_fault_answers import THREAD, answers
 from tests.core.ram_start_transcripts import with_checks, with_halt
 
@@ -167,7 +168,7 @@ class FakeJlink:
     (`ShowEmuList`) apart, in `listings`. Every other answer names the probe (`S/N:`)."""
 
     def __init__(self, monkeypatch, *, console=b"hello\r\nRESULT PASS\n", dpidr="0x4C013477",
-                 load_out=None, emulators=(SERIAL,), read_rc=0, check_out=None, core=THREAD):
+                 load_out=None, emulators=(SERIAL,), read_rc=0, check_out=None, core=THREAD, left=b""):
         self.scripts: list[str] = []
         self.listings: list[str] = []
         self.order: list[str] = []  # the kinds of every session, listings included
@@ -175,6 +176,7 @@ class FakeJlink:
         self.console, self.dpidr, self.core = console, dpidr, core  # `core`: of `ram_fault_answers`
         self.load_out = load_out if load_out is not None else CLEAN_LOAD
         self.emulators, self.read_rc = list(emulators), read_rc
+        self.left = left  # what the RAM console still has after tan cleared it (tan-cli#1693)
         self.check_out = check_out if check_out is not None else core_check_out()
         monkeypatch.setattr(jlink_runner, "spawn", self._spawn)
         monkeypatch.setattr(jlink_runner, "_sleep", lambda _s: None)
@@ -232,7 +234,8 @@ class FakeJlink:
                                returncode=self.read_rc)
             return Spawned(stdout=text + ("" if self.read_rc else answers(self.core)) + DONE,
                            returncode=self.read_rc)
-        return Spawned(stdout=probe + honour_pin(script, self.load_out), returncode=0)
+        load_out = with_clears(self.load_out, script, self.left)
+        return Spawned(stdout=probe + honour_pin(script, load_out), returncode=0)
 
 
 _REAL_LOAD_APERTURES = flash_ram._load_apertures
@@ -1740,14 +1743,14 @@ HALTED_ADVICE = (" If the program does not halt there itself, for example at a b
 
 @pytest.mark.parametrize("read_rc,tail", [(0, ""), (1, " The RAM console could not be read.")])
 def test_a_halted_core_gives_no_console_result(tmp_path, monkeypatch, read_rc, tail):
-    """The console still has `RESULT PASS`, which can be the text of the previous image."""
+    """The console has `RESULT PASS`, but the program did not run on after it."""
     _setup(tmp_path, monkeypatch)
     jl = _after_go(monkeypatch, "01130003", read_rc=read_rc)
     rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
     entry = data["entries"][0]
     assert rc == 1 and entry["status"] == "failed" and entry["message"].endswith(
-        "The image was started, but the core stopped right after the start, so tan cannot tell "
-        f"whether the console text is from this image.{HALTED_ADVICE}{tail}")
+        "The image was started, but the core stopped right after the start, so this run has no "
+        f"result.{HALTED_ADVICE}{tail}")
     assert _codes(issues)[0] == "flash.ram-failed"
     assert "flash.ram-stopped-after-start" not in _codes(issues)
     ram, console = entry["ram"], entry["ramConsole"]
@@ -1771,13 +1774,13 @@ LOCKED_UP = ("The image was loaded and started, but the core locked up right aft
 
 
 def test_a_core_that_locks_up_fails_the_run(tmp_path, monkeypatch):
-    """The console still has `RESULT PASS`, which can be the text of the previous image."""
+    """The console has `RESULT PASS`, but the program did not run on after it."""
     _setup(tmp_path, monkeypatch)
     jl = _after_go(monkeypatch, "05190001")
     rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
     entry = data["entries"][0]
     assert rc == 1 and entry["status"] == "failed" and entry["message"].endswith(
-        f"{LOCKED_UP} The text in the RAM console can be from the previous image.")
+        f"{LOCKED_UP} The text in the RAM console is from before that.")
     assert _codes(issues)[0] == "flash.ram-failed"
     assert "flash.ram-stopped-after-start" not in _codes(issues)
     assert entry["ram"]["loaded"] and entry["ram"]["started"]
@@ -1852,12 +1855,20 @@ def test_a_failed_write_next_to_an_ok_fails_the_run(tmp_path, monkeypatch):
     assert "started" not in data["entries"][0]["ram"]
 
 
-def test_a_fallback_in_the_check_or_the_console_read_only_warns(tmp_path, monkeypatch):
+def test_a_fallback_in_the_check_only_warns(tmp_path, monkeypatch):
+    """It is before the load, so the text of the RAM console is from this image all the same."""
     jl, (rc, data, issues, _l, _s) = _check_run(
-        tmp_path, monkeypatch, _UNDER_RESET + core_check_out())
+        tmp_path, monkeypatch, _UNDER_RESET + core_check_out(), ram_console=True)
     assert rc == 0, (data, issues)
     assert data["entries"][0]["jlink"]["resetFallbacks"]["sessions"] == ["coreCheck"]
     assert "flash.ram-reset-fallback" in _codes(issues)
+    assert data["entries"][0]["ramConsole"]["result"] == "pass"
+    kinds = [jl.kind(s) for s in jl.scripts]
+    assert kinds.index("check") < kinds.index("load") == len(kinds) - 2 and kinds[-1] == "read"
+
+
+def test_a_fallback_in_the_console_read_leaves_no_result(tmp_path, monkeypatch):
+    """tan-cli#1693: the program in the flash memory ran, and `RESULT PASS` can be from it."""
     _setup(tmp_path, monkeypatch)
     jl = FakeJlink(monkeypatch)
     real = jl._spawn
@@ -1870,9 +1881,11 @@ def test_a_fallback_in_the_check_or_the_console_read_only_warns(tmp_path, monkey
 
     monkeypatch.setattr(jlink_runner, "spawn", spawn)
     rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
-    assert rc == 0, (data, issues)
+    assert rc == 1 and _codes(issues)[0] == "flash.ram-failed", (data, issues)
     assert data["entries"][0]["jlink"]["resetFallbacks"]["sessions"] == ["consoleRead"]
     assert "flash.ram-reset-fallback" in _codes(issues)
+    console = data["entries"][0]["ramConsole"]
+    assert console["result"] is None and "RESULT PASS" in console["text"]
 
 
 # ── the load without a reset (tan-cli#1610) ─────────────────────────────────

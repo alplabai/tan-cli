@@ -5065,8 +5065,8 @@ def flash(
     ram_console: bool = typer.Option(
         False,
         "--ram-console",
-        help="With --ram: after --wait seconds, read ram_console_buf (address and size "
-        "from the ELF symbol) over SWD and report it as ramConsole.text. A UART-console "
+        help="With --ram: clear ram_console_buf (address and size from the ELF symbol) before "
+        "the start, read it over SWD after --wait seconds and report it as ramConsole.text. A UART-console "
         "build has no such symbol: nothing is read, the envelope says which console the "
         "build selected, and flash.ram-console-symbol-missing is a warning, not an error. "
         "The console's RESULT PASS / RESULT FAIL line is reported as ramConsole.result "
