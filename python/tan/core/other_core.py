@@ -74,6 +74,8 @@ class Result:
     dhcsr: int | None = None
     before: int | None = None
     dpidr: int | None = None
+    #: `SILENT_ONCE`: the kind of silence, `failed` or the number that every silent read gave.
+    silence: str | None = None
 
 
 def read_steps(port: Port) -> tuple[ap.Step, ...]:
@@ -136,21 +138,21 @@ def _hex(value: int | None) -> str:
     return "no value" if value is None else f"0x{value:08X}"
 
 
-def _silent(found: ap.Answers) -> bool:
-    """Nothing answered at the port, as far as one session can tell. An access that fails leaves an error
+def _silence(found: ap.Answers) -> str | None:
+    """How the port was silent, as far as one session can tell; `None`: it was not. An access that fails leaves an error
     behind that blocks all later ones, so failures count only when no read at all was good."""
     names = ("idr", "base", "csw-before", "csw", "tar", "cpuid", "dtcmcr", "tar-dhcsr", "dhcsr")
     if found.unreadable or any(line.startswith("WriteDP") for line in found.unconfirmed):
-        return False
+        return None
     if found.failed:
-        return set(names) <= set(found.failed)
+        return "failed" if set(names) <= set(found.failed) else None
     if found.unconfirmed or not ap.powered(found.value("power-after")):
-        return False
-    if all(found.silent(name) for name in names):
-        return True
-    return (found.value("idr") == IDR and ap.word_access(found.value("csw"))
-            and (found.value("tar"), found.value("tar-dhcsr")) == (CPUID, DHCSR)
-            and all(found.silent(name) for name in ("cpuid", "dtcmcr", "dhcsr")))
+        return None
+    if (found.value("idr") == IDR and ap.word_access(found.value("csw"))
+            and (found.value("tar"), found.value("tar-dhcsr")) == (CPUID, DHCSR)):
+        names = ("cpuid", "dtcmcr", "dhcsr")
+    said = {found.value(name) for name in names}
+    return _hex(said.pop()) if len(said) == 1 and found.silent("dhcsr") else None
 
 
 def judge_read(port: Port, stdout: str, stderr: str, returncode: int) -> Result:
@@ -159,8 +161,10 @@ def judge_read(port: Port, stdout: str, stderr: str, returncode: int) -> Result:
     dpidr, word, dtcmcr = (found.value(name) for name in ("dpidr", "dhcsr", "dtcmcr"))
     if problem:
         return Result(State.NOT_PROVEN, problem, dpidr=dpidr)
-    if _silent(found):
-        return Result(State.SILENT_ONCE, f"nothing answered at 0x{port.address:08X}", dpidr=dpidr)
+    silence = _silence(found)
+    if silence:
+        return Result(State.SILENT_ONCE, f"nothing answered at 0x{port.address:08X}", dpidr=dpidr,
+                      silence=silence)
     wrong = [f"{name} is {_hex(found.value(key))}" for name, key, good in (
         ("IDR", "idr", found.value("idr") == IDR),
         ("CSW", "csw", ap.word_access(found.value("csw"))),
@@ -189,7 +193,8 @@ def settle(looks: Sequence[Result]) -> Result | None:
         return last
     if len(looks) < LOOKS:
         return None
-    if all(look.state is State.SILENT_ONCE for look in looks) and len({look.dpidr for look in looks}) == 1:
+    if (all(look.state is State.SILENT_ONCE for look in looks)
+            and len({(look.dpidr, look.silence) for look in looks}) == 1):
         return replace(last, state=State.NO_ANSWER)
     why = next((look.reason for look in reversed(looks) if look.state is State.NOT_PROVEN), None)
     return Result(State.NOT_PROVEN, why or "the looks at the port do not agree", dpidr=last.dpidr)

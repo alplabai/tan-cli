@@ -56,7 +56,7 @@ def read(text, port=HP, code=0, stderr=""):
 
 # ── the recorded READ ───────────────────────────────────────────────────────
 
-def test_the_recorded_session_is_the_script_and_proves_the_core():
+def test_the_recording_with_two_answers_made_by_hand_is_the_script_and_proves_the_core():
     sent = [block.splitlines()[0].removeprefix("J-Link>") for block in BLOCKS]
     assert ap.script(HEAD, oc.read_steps(HP)) == "\n".join(sent) + "\n"
     assert read(READ) == oc.Result(State.PROVEN, None, 0x03150000, None, 0x4C013477)
@@ -70,7 +70,7 @@ def test_the_recording_has_no_private_numbers():
 
 
 def test_a_recording_with_every_line_is_still_missing():
-    """When there is one, for V10.16 or V9.74, `test_the_recorded_session...` must run with the file alone."""
+    """When there is one, for V10.16 or V9.74, the test above must run with the file alone."""
     assert READ != FILE and READ.count(TAR_AGAIN) == 1 and TAR_AGAIN not in FILE
     assert read(FILE).state is State.NOT_PROVEN
     assert not (RECORDED / "V9.74" / "other-core-read.txt").exists()
@@ -487,7 +487,35 @@ def test_a_port_that_is_never_selected():
 
 
 def _look(state, dpidr=0x4C013477):
-    return oc.Result(state, f"because {state}", dpidr=dpidr)
+    return oc.Result(state, f"because {state}", dpidr=dpidr, silence="failed")
+
+
+def _silent_look(kind):
+    if kind == "failed":
+        return read(_Chip(dead=(HP.address,)).run(oc.read_steps(HP)))
+    return read(re.sub(r"(?<=[AD]P register 3 = )0x(411FD220|00000059|03150000)", kind, READ))
+
+
+@pytest.mark.parametrize("kinds", list(itertools.product(("failed", "0x00000000", "0xFFFFFFFF"), repeat=3)))
+def test_three_looks_must_show_the_same_kind_of_silence(kinds):
+    looks = [_silent_look(kind) for kind in kinds]
+    assert [(look.state, look.silence) for look in looks] == [(State.SILENT_ONCE, kind) for kind in kinds]
+    same = len(set(kinds)) == 1
+    assert oc.settle(looks).state is (State.NO_ANSWER if same else State.NOT_PROVEN)
+
+
+def test_two_kinds_of_silence_in_one_look_are_not_silence():
+    mixed = READ.replace("0x411FD220", "0x00000000").replace("0x00000059", "0x00000000")
+    assert read(mixed.replace("0x03150000", "0xFFFFFFFF")).state is State.NOT_PROVEN
+
+
+@pytest.mark.parametrize("name", ["tar", "tar-dhcsr"])
+def test_silence_at_another_address_is_not_silence(name):
+    silent = re.sub(r"(?<=[AD]P register 3 = )0x(411FD220|00000059|03150000)", "0x00000000", READ)
+    good = {"tar": "0xE000ED00", "tar-dhcsr": "0xE000EDF0"}[name]
+    wrong = re.sub(rf"(Reading .P register \d = ){good}", r"\g<1>0xE000EDF4", silent)
+    assert wrong != silent and read(silent).state is State.SILENT_ONCE
+    assert read(wrong).state is State.NOT_PROVEN
 
 
 @pytest.mark.parametrize("states,settled", [
