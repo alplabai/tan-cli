@@ -116,6 +116,15 @@ def test_a_probe_that_comes_between_the_two_looks(monkeypatch):
 def test_an_image_that_is_only_built_does_not_count(go, order, code):
     out = go([A, B], images=[("openocd", ()), JLINK], order=order)
     assert out.code == code and len(out.spawned) == 1 - code
+    assert _codes(out.issues) == ["flash.probe-ambiguous"] * code  # and none about an unknown runner
+
+
+@pytest.mark.parametrize("text", ["flash_order: [a]", "flash_order: [a]\ndomains:"])
+def test_a_damaged_list_of_images_is_no_crash(go, monkeypatch, text):
+    assert west_probe.flashed(text, []) == []
+    monkeypatch.setitem(globals(), "_images", lambda build, *_a: (build / "domains.yaml").write_text(text, "utf-8"))
+    out = go([A, B], images=[JLINK])
+    assert out.code == 0 and _codes(out.issues) == [UNCHECKED]  # as for every runner that tan cannot read
 
 
 @pytest.mark.parametrize("probes, runner", [
@@ -167,6 +176,7 @@ def test_a_number_that_fits_no_probe_starts_nothing(go, probes, given, part, dry
     ({"runner": "openocd"}, SERIAL, words.OTHER_METHOD), ({"runner": None}, SERIAL, words.OTHER_METHOD),
     ({"images": [JLINK, OTHER]}, SERIAL, words.OTHER_METHOD),
     ({"args": ("--tool-opt=-USB 1",)}, SERIAL, words.build_names_a_probe("--tool-opt")),
+    ({"images": [JLINK, ("jlink", ("--tool-opt=x",))]}, SERIAL, words.build_names_a_probe("--tool-opt")),
     ({}, PATH, words.USE_SERIAL), ({}, {**PATH, **SERIAL}, words.USE_SERIAL),
     ({"second": "baremetal_cmake_flash"}, PATH, words.ONLY_ONE)])
 def test_where_the_option_cannot_reach_every_j_link(go, setup, options, step):

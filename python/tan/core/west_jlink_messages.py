@@ -43,14 +43,16 @@ def several(count: int) -> str:
 
 
 #: Next steps for an entry that does not take the option for the probe.
-OTHER_METHOD = "Only alif_mram_jlink and the `jlink` runner of `west flash` can take one."
+OTHER_METHOD = ("Only alif_mram_jlink and the `jlink` runner of `west flash` can take one. Run the command again "
+                "without it, or build with the `jlink` runner.")
 USE_SERIAL = "Use --probe-serial."
 ONLY_ONE = "When no other program uses a probe, connect only the one of this board and run the command again."
 
 
 def build_names_a_probe(argument: str) -> str:
-    return (f"The build gives `{argument}` to the `jlink` runner, which can name another probe. Remove it from "
-            "the build.")
+    return (f"The build gives `{argument}` to the `jlink` runner, which can name another probe. If it does, "
+            "remove it from the build. If not, connect only the probe of this board when no other program uses a "
+            "probe, and run the command again without --probe-serial and --probe-usb-path.")
 
 
 def nobody_chose(found: str, by_option: bool) -> Words:
@@ -58,7 +60,7 @@ def nobody_chose(found: str, by_option: bool) -> Words:
     step = "Choose the one of this board with `tan flash --probe-serial <serial number>`."
     return Words(
         f"Several J-Link probes are connected, and tan does not know which one `west flash` would use: {found}.",
-Rerun(f" {step if by_option else ONLY_ONE}"))
+        Rerun(f" {step if by_option else ONLY_ONE}"))
 
 
 def same_serial(serial: str, found: str) -> Words:
@@ -74,15 +76,11 @@ def unproven(log: str) -> str:
         f"keep the board and the probe connected and switched on. The output is in {log}")
 
 
-def cannot_ask(probes: int | None, build_dir: str, by_option: bool = False) -> str:
-    """After a failure. `probes`: how many tan sees on USB, `None` when it cannot see them. `by_option`: as for
-    `nobody_chose`."""
+def cannot_ask(build_dir: str, by_option: bool) -> str:
+    """After a failure where tan cannot see the probes. `by_option`: as for `nobody_chose`."""
     ours = "tan flash --probe-serial <serial number>, or " if by_option else ""
-    which = "If more than one J-Link probe is connected" if probes is None else (
-        f"{probes} J-Link probes are connected")
-    link = ", J-Link" if probes is None else ". J-Link"
     return (
-        f"{which}{link} may have to ask which one to use, and it cannot ask here, because tan gives "
-        "`west flash` no input. When no other program uses a probe, connect only the one of this board and "
-        "run the same command again, or choose it yourself: "
+        "If more than one J-Link probe is connected, J-Link may have to ask which one to use, and it cannot ask "
+        "here, because tan gives `west flash` no input. When no other program uses a probe, connect only "
+        "the one of this board and run the same command again, or choose it yourself: "
         f"{ours}west flash --build-dir \"{build_dir}\" --runner jlink --dev-id <serial number>")

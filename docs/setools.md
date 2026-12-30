@@ -1008,8 +1008,10 @@ on the runner, from `flash_args.runner` or the `flash-runner:` line in `zephyr/r
   - `--probe-serial` stops with `flash.probe-ambiguous` when several probes have this number, and with
     `flash.probe-not-found` when none has it.
   - It stops with `flash.probe-selector-unsupported` when `west` also flashes an image with another runner, or when the
-    build gives `jlink` an argument that can name another probe: `--tool-opt`, `--pre-script-cmd`, `--flash-script` or
+    build gives `jlink` an argument that can name another probe: `--tool-opt` (`-O`), `--pre-script-cmd`, `--flash-script` or
     `--dev-id-type`. `--probe-usb-path` always stops, because J-Link chooses by the serial number only.
+  - On a chip that tan can write itself (the first row of the table), each of the two options stops the whole run with
+    the same code, before any entry is written.
   - Open: `west` builds again before it flashes. When that changes the runner or its arguments, tan has checked the old ones.
   - On Windows and macOS tan cannot see the probes, so `west` starts, and `--probe-serial` is given on without a check.
     `west` gets no input from the terminal here, so J-Link cannot ask which probe to use. Always name one there.

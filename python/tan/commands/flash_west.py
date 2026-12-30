@@ -196,11 +196,11 @@ def run(plan: FlashPlan, ctx: Any, entry_id: str, report: dict[str, Any]) -> fc.
         outcome = _detached(plan, ctx, entry_id, west, guard)
     finally:
         lease.close()
-    if outcome.success or not outcome.started or not getattr(outcome, "ended", False) or probes in (0, 1):
-        return outcome
+    if outcome.success or not outcome.started or not getattr(outcome, "ended", False) or probes is not None:
+        return outcome  # where tan sees the probes, it did not start `west` with an open question
     if words.build_failed(f"{outcome.stdout}\n{outcome.stderr}"):
         return outcome  # J-Link was never started
-    asks = words.cannot_ask(probes, plan.argv[plan.argv.index("--build-dir") + 1], _serial_works(ctx))
+    asks = words.cannot_ask(plan.argv[plan.argv.index("--build-dir") + 1], _serial_works(ctx))
     said = outcome.stderr if outcome.stderr.strip() else outcome.stdout
     return replace(outcome, stderr=f"{said.rstrip()}\n{asks}")
 

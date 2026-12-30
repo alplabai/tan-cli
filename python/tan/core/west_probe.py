@@ -39,7 +39,7 @@ def flashed(domains_yaml: str, folders: list[str]) -> list[str]:
     `flash_order`."""
     doc = _mapping(domains_yaml)
     order = doc.get("flash_order")
-    if not isinstance(order, list):
+    if not folders or not isinstance(order, list):
         return folders
     return [folder for domain, folder in zip(doc["domains"], folders) if domain.get("name") in order]
 
