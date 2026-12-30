@@ -25,7 +25,7 @@ from tan.core import dhcsr
 from tan.core.core_proof import DTCMCR, NAMES, size_kb
 from tan.core.jlink_ending import session_end
 from tan.core.jlink_output import reset_fallbacks
-from tan.core.other_core_board import HOLD_WAIT_MS, LOOKS
+from tan.core.other_core_board import HOLD_WAIT_MS, LOOKS, RESET_MARK
 from tan.core.other_core_board import Port as Found
 from tan.core.ram_run import M55_CPUID
 
@@ -84,7 +84,7 @@ class Result:
     silence: str | None = None
     #: One READ or `settle`, when this core did not answer: what did.
     found: Found | None = None
-    #: HOLD or `judge_held`: the core was reset since DHCSR was read the last time.
+    #: HOLD, `judge_held` or `judge_end`: the core was reset since DHCSR was read the last time.
     was_reset: bool = False
 
 
@@ -235,21 +235,31 @@ def judge_held(port: Port, stdout: str, stderr: str, returncode: int) -> Result:
     """The first READ after HOLD, or after the write: is this core still held? Everything but `HELD` stops
     a write, also a port that does not answer."""
     look = judge_end(port, stdout, stderr, returncode)
-    if look.dhcsr is not None and look.dhcsr & dhcsr.S_RESET_ST:
-        return replace(look, state=State.NOT_PROVEN, reason=WAS_RESET, was_reset=True)
-    return look
+    return replace(look, state=State.NOT_PROVEN, reason=WAS_RESET) if look.was_reset else look
 
 
 def judge_end(port: Port, stdout: str, stderr: str, returncode: int) -> Result:
     """The READ after the reset at the end, and after the RELEASE that can follow: `FREE`, `HELD` or
-    `NOT_PROVEN`. Unlike in `judge_held`, a reset since the last look is no fault here."""
+    `NOT_PROVEN`. Unlike in `judge_held`, a reset since the last look is no fault here: `was_reset` tells it,
+    and only the first READ after the reset can (`other_core_board`)."""
     look = judge_read(port, stdout, stderr, returncode)
     if look.state is not State.PROVEN:
         return replace(look, state=State.NOT_PROVEN)
+    look = replace(look, was_reset=bool(look.dhcsr & RESET_MARK))
     if dhcsr.proves_halt(look.dhcsr):
         return replace(look, state=State.HELD)
     free = not look.dhcsr & (dhcsr.C_HALT | dhcsr.S_HALT)
     return replace(look, state=State.FREE if free else State.NOT_PROVEN, reason=f"DHCSR is {_hex(look.dhcsr)}")
+
+
+def settle_end(looks: Sequence[Result]) -> Result | None:
+    """The READs after the reset when no program is expected on the core, each one a session of its own and
+    judged by `judge_end`. Silence counts when three of them agree: `NO_ANSWER`. `None`: look again. After a
+    first look, a missing mark of a reset proves nothing: that look can have cleared it."""
+    last = looks[-1]
+    if last.silence is None:
+        return last if len(looks) == 1 or last.was_reset else replace(last, state=State.NOT_PROVEN)
+    return settle([replace(look, state=State.SILENT_ONCE) for look in looks])
 
 
 def _written(steps: Sequence[ap.Step], stdout: str, stderr: str, returncode: int,

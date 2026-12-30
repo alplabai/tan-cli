@@ -12,6 +12,7 @@ from typing import Any
 
 from tan.core import dhcsr
 from tan.core import other_core_board as board
+from tan.core.atoc_table import FLAG_BOOT, FLAG_DEFERRED, OK, AtocTable
 from tan.core.core_proof import CORES
 from tan.core.other_core import Result, State
 
@@ -86,6 +87,19 @@ def starts_it(core: str, listed: Iterable[str | None] | None) -> bool | None:
     return None if listed is None else core in {(name or "").lower() for name in listed}
 
 
+def started(table: AtocTable | None) -> list[str | None] | None:
+    """The cores of the programs that this boot list starts. `None`: it is no good list, or was not read."""
+    return None if table is None or table.state != OK else [
+        entry.core for entry in table.entries if entry.flags & FLAG_BOOT]
+
+
+def starts_nothing(core: str, table: AtocTable | None) -> bool:
+    """A good list, and it starts no program on `core`, neither at once nor later (`FLAG_DEFERRED`)."""
+    return table is not None and table.state == OK and not any(
+        (entry.core or "").lower() == core and entry.flags & (FLAG_BOOT | FLAG_DEFERRED)
+        for entry in table.entries)
+
+
 # ── the end of the entry ────────────────────────────────────────────────────
 
 
@@ -105,7 +119,9 @@ class End(StrEnum):
     #: tan lets it go on
     RELEASE = "release"
     STAYS = "stays"
-    #: no session: it may be halted
+    #: nothing answers, and the new boot list starts no program on the core: not known, but as it should be
+    SILENT = "silent"
+    #: it may be halted, or run its old program
     UNKNOWN = "unknown"
 
 
@@ -117,6 +133,9 @@ class Why(StrEnum):
     HALTED_BEFORE = "halted-before-tan"
     NO_RESET = "no-reset"
     RESET_NOT_SEEN = "reset-not-seen"
+    #: it is not halted, but nothing shows that it was reset after the write
+    RUNS_UNRESET = "runs-without-a-reset"
+    ANOTHER_CHIP = "another-chip"
     NO_SESSION = "no-session-possible"
     RELEASE_FAILED = "release-failed"
 
@@ -137,8 +156,15 @@ class Facts:
     #: an earlier write of this board did not end well
     earlier_open: bool = False
     #: the board may have restarted on its own since the core was last proven to be halted, or still can,
-    #: because J-Link was stopped, crashed, or may still run
+    #: because J-Link was stopped, crashed, or may still run. Or a session without a core name can have let it go on
     restarted: bool = False
+    #: the boot list that this entry wrote starts no program on the core
+    starts_nothing: bool = False
+
+    @property
+    def may_be_silent(self) -> bool:
+        """After a good write with its reset, no answer of the core is what tan expects."""
+        return (self.write is Write.GOOD and self.reset_sent and self.starts_nothing and not self.earlier_open)
 
 
 #: `jlink.otherCore.reason` when J-Link connected under reset in the write session. That came after the proof
@@ -148,21 +174,31 @@ RESET_IN_WRITE = "reset-in-the-write-session"
 
 #: The same when J-Link halts the core that tan holds, so it does not halt the one that the device names.
 JLINK_HALTS_IT = "jlink-halts-this-core"
-#: The same when the flash device names no core, and the halt check does not show which one J-Link halts.
+#: The same when the flash device names no core: J-Link then looks for one again in each session, and no output
+#: of a write session was ever seen to name the one that it took.
 CORE_NOT_KNOWN = "core-of-the-write-not-known"
 
 
-def at_end(facts: Facts, now: State | None = None) -> tuple[End, Why | None]:
+def at_end(facts: Facts, now: State | None = None, was_reset: bool = False) -> tuple[End, Why | None]:
     """After a write with a reset, only the port says whether the core runs, not that the reset was sent.
-    `now`: `other_core.judge_end` of that READ, or `NOT_PROVEN` when there was none. `STAYS` only when nothing
-    can have started the core again."""
+    `now`: `other_core.judge_end` of that READ, or `NOT_PROVEN` when there was none. `was_reset`: it showed the
+    mark of a reset. Without that mark the core still stands in the middle of its old program, or runs it, and
+    the flash under it has changed: tan must not release it. `STAYS` only when nothing can have started the
+    core again."""
+    good = facts.write is Write.GOOD
     if facts.write is not Write.NOTHING and facts.reset_sent and now is not State.HELD:
-        if now is State.FREE:
+        if now is State.FREE and was_reset:
             return End.RUNS, None
+        if now is State.FREE and good:
+            return End.UNKNOWN, Why.RUNS_UNRESET
+        if now is State.NO_ANSWER and facts.may_be_silent:
+            return End.SILENT, None
         if now is None and facts.reachable:
             return End.LOOK, None
-        return End.UNKNOWN, Why.RESET_NOT_SEEN if facts.write is Write.GOOD else Why.WRITE_NOT_GOOD
+        return End.UNKNOWN, Why.RESET_NOT_SEEN if good else Why.WRITE_NOT_GOOD
     end, why = _of_a_halted_core(facts)
+    if end is End.RELEASE and good and not was_reset:
+        return End.STAYS, Why.RESET_NOT_SEEN
     return End.UNKNOWN if end is End.STAYS and facts.restarted and now is None else end, why
 
 
@@ -184,4 +220,6 @@ def _of_a_halted_core(facts: Facts) -> tuple[End, Why | None]:
 
 
 #: Then a restart is no danger for the board, and the messages may name `tan reset`.
-RESET_IS_SAFE = frozenset({Why.NO_RESET, Why.RESET_NOT_SEEN})
+RESET_IS_SAFE = frozenset({Why.NO_RESET, Why.RESET_NOT_SEEN, Why.RUNS_UNRESET})
+#: These become `ANOTHER_CHIP` when another chip has answered: `tan reset` would reach that one.
+OF_THIS_BOARD = RESET_IS_SAFE | {Why.NO_SESSION}

@@ -16,8 +16,11 @@ from tan.commands import flash_options, flash_other_core, flash_sector_guard, fl
 from tan.commands import core_sizes, other_core_notes
 from tan.commands.flash_options import OldDataAnswer
 from tan.core import other_core as oc
+from tan.core import flash_backup as backup
 from tan.core.ap_access import script as build
+from tan.core.other_core_messages import RESET as ADVICE
 from tan.core.ram_run import HP_AP_ADDR
+from tan.core.sector_pad import Region
 from tests.commands import test_flash_raw as raw
 from tests.commands.test_flash_boot_list import (
     DEVICE, M55_HE, M55_HP, NEW_HP, NOW, REGION, _board, _run, package, updated,
@@ -55,7 +58,8 @@ class TwoCores(JLink):
     """`JLink` with the debug ports. The write session halts the M55-HE. A reset starts both cores."""
 
     def __init__(self, monkeypatch, *, chip=None, pin_reset=True, dtcmcr="00000049", **kw):
-        """`dtcmcr`: of the core that J-Link halts. `00000049`: the M55-HE, `00000059`: the M55-HP."""
+        """`dtcmcr`: of the core that J-Link halts. `00000049`: the M55-HE, `00000059`: the M55-HP. `pin_reset`:
+        the reset after the write starts the M55-HP, or the DHCSR that it leaves there; `False`: no change."""
         kw.setdefault("board", _board(*NOW))
         super().__init__(monkeypatch, **kw)
         self.dtcmcr = dtcmcr
@@ -82,7 +86,7 @@ class TwoCores(JLink):
         out = super()._spawn(argv, script, *args, **kw)
         self.sent.append((tuple(argv), script))
         if self.pin_reset and "J-Link>RSetType 2" in out.stdout:
-            self.chip.status[HP.address] = RUNS | RESET
+            self.chip.status[HP.address] = RUNS | RESET if self.pin_reset is True else self.pin_reset
         return _with_id(_says_size(out, self.dtcmcr))
 
     def _note(self, name):
@@ -137,10 +141,16 @@ def test_the_core_is_held_during_the_write_and_the_reset_starts_it(tmp_path, mon
     assert fake.log[-1] == "look" and fake.log[-2] != "write"  # after the check of the new data
 
 
-def _after_the_reset(tmp_path, monkeypatch, *, frees=False, before=None, **kw):
-    """A good write with its reset, which does not start the M55-HP by itself."""
-    fake = TwoCores(monkeypatch, pin_reset=frees, **kw)
-    at = []
+def _after_the_reset(tmp_path, monkeypatch, *, leaves=HALTED | RESET, before=None, unconfirmed=False,
+                     then=(DEVICE, NEW_HE, M55_HP)):
+    """A good write with its reset, which does not start the M55-HP by itself. `leaves`: its DHCSR after that.
+    `unconfirmed`: J-Link says that something failed at the reset, so tan does not know whether it was sent."""
+    def after(_n, script, _board, text):
+        if unconfirmed and "loadbin" in script:
+            return text.replace("J-Link>r\n", "J-Link>r\n****** Error: Failed to halt CPU\n")
+        return None
+
+    fake, at = TwoCores(monkeypatch, pin_reset=leaves, after=after), []
 
     def look(name, script, board):
         if "write" in fake.log and name in ("look", "release"):
@@ -149,14 +159,33 @@ def _after_the_reset(tmp_path, monkeypatch, *, frees=False, before=None, **kw):
                 before(fake, at)
 
     fake.before = look
-    return fake, at, _he(tmp_path, monkeypatch)
+    return fake, at, _he(tmp_path, monkeypatch, then)
 
 
-def test_a_reset_that_does_not_start_the_core(tmp_path, monkeypatch):
-    """Nobody has measured yet that it does. tan sees the held core, and lets it go on itself."""
-    fake, at, out = _after_the_reset(tmp_path, monkeypatch)
-    assert out[0] == 0 and at == ["look", "release", "look"] and not fake.halted
-    assert _other(out)["released"] is True and _notes() == [] and LEFT not in _codes(out)
+@pytest.mark.parametrize("unconfirmed", [False, True])
+@pytest.mark.parametrize("leaves, sessions, left, released, words", [
+    (HALTED | RESET, ["look", "release", "look"], None, True, ""),
+    # The reset has not reached it: it stands in its old program, and the flash has changed.
+    (HALTED, ["look"], "reset-not-seen", False, "It stands in the middle of its old program"),
+    (RUNS | RESET, ["look"], None, True, ""),
+    # Something let it go on, but not the reset.
+    (RUNS, ["look"], "runs-without-a-reset", None, "its old program may be running")])
+def test_the_core_after_the_reset(
+        tmp_path, monkeypatch, leaves, sessions, left, released, words, unconfirmed):
+    """Nobody has measured yet that the reset starts a halted core. Only the mark of a reset in DHCSR shows that
+    it has reached the core, so only then may tan let it go on, or say that it runs."""
+    fake, at, out = _after_the_reset(tmp_path, monkeypatch, leaves=leaves, unconfirmed=unconfirmed)
+    assert out[0] == 0, _message(out)
+    assert _jlink(out)["reset"] == ("unconfirmed" if unconfirmed else "pin-reset")
+    found = _other(out)
+    assert at == sessions and fake.halted is (leaves == HALTED)
+    assert (found.get("leftHalted"), found["released"], found["stayedHalted"]) == (
+        left, released, released is False)
+    assert [n.reset_sent for n in _notes()] == [False] * (left is not None)
+    assert (LEFT in _codes(out)) is (left is not None)
+    if left:
+        said = _issue(out, LEFT).message
+        assert words in said and said.endswith(ADVICE)
 
 
 @pytest.mark.parametrize("bad, sessions", [("silent", 1), ("lost release", 2), ("halts again", 3)])
@@ -176,7 +205,51 @@ def test_no_clear_answer_after_the_reset(tmp_path, monkeypatch, bad, sessions):
     assert (found["released"], found["stayedHalted"], found["leftHalted"]) == (
         None, False, "reset-not-seen" if bad == "silent" else "release-failed")
     said = _issue(out, LEFT).message
-    assert "may still be halted" in said and said.endswith("`tan reset` starts it again.") is (bad == "silent")
+    assert "may still be halted" in said and said.endswith(ADVICE) is (bad == "silent")
+
+
+@pytest.mark.parametrize("answers, looks, left", [
+    ({}, 3, None),  # it never answers
+    ({2: RUNS}, 2, "reset-not-seen"),  # the first look can have cleared the mark of the reset
+    ({3: HALTED}, 3, "reset-not-seen"),
+    ({2: RUNS | RESET}, 2, None), ({2: HALTED | RESET}, 4, None)])
+def test_a_new_list_that_starts_nothing_on_the_core(tmp_path, monkeypatch, answers, looks, left):
+    """Then no answer is what tan expects, but three looks must agree."""
+    def before(fake, at):
+        status = answers.get(len(at))
+        fake.chip.dead = (HP.address,) if status is None and len(at) <= 3 and not fake.chip.back else ()
+        if status is not None:
+            fake.chip.status[HP.address], fake.chip.back = status, True
+
+    monkeypatch.setattr(_Chip, "back", False, raising=False)
+    fake, at, out = _after_the_reset(tmp_path, monkeypatch, before=before, then=(DEVICE, NEW_HE))
+    assert out[0] == 0, _message(out)
+    assert len(at) == looks and ("release" in at) is (answers.get(2) == HALTED | RESET)
+    found = _other(out)
+    assert found.get("leftHalted") == left and (LEFT in _codes(out)) is (left is not None)
+    quiet = not answers
+    assert found["released"] is (None if quiet or left else True)
+    assert found.get("silentAfterReset", False) is quiet
+    assert any("The new boot list starts no program on it." in line for line in out[3]) is quiet
+    # The note stays, but it blocks nothing.
+    assert [n.reset_sent for n in _notes()] == ([True] if quiet else [False] if left else [])
+
+
+@pytest.mark.parametrize("why", ["old list", "earlier open", "no reset"])
+def test_no_answer_is_only_good_after_a_good_write_that_starts_nothing_there(tmp_path, monkeypatch, why):
+    if why == "earlier open":
+        monkeypatch.setattr(flash_other_core.OtherCore, "_earlier_open", lambda _self: True)
+    fake = TwoCores(monkeypatch)
+
+    def before(name, _script, _board):
+        if "write" in fake.log and name == "look":
+            fake.chip.dead = (HP.address,)
+
+    fake.before = before
+    then = (DEVICE, NEW_HE, M55_HP) if why == "old list" else (DEVICE, NEW_HE)
+    out = _he(tmp_path, monkeypatch, then, probe_kwargs={"no_reset": why == "no reset"})
+    assert out[0] == 0 and LEFT in _codes(out) and [n.reset_sent for n in _notes()] == [False]
+    assert "silentAfterReset" not in _other(out)
 
 
 def test_a_failed_session_after_a_good_write_is_no_exception(tmp_path, monkeypatch):
@@ -211,8 +284,7 @@ def test_a_write_without_a_reset_leaves_the_core_halted(tmp_path, monkeypatch, s
     found = _other(out)
     assert (found["state"], found["stayedHalted"], found["released"], found["leftHalted"]) == (
         "held", True, False, "no-reset")
-    said = ("m55_hp: The M55-HP is halted and stays halted, because tan sent no reset after this write. "
-            "`tan reset` starts it again.")
+    said = f"m55_hp: The M55-HP is halted and stays halted, because tan sent no reset after this write. {ADVICE}"
     assert _issue(out, LEFT).message == said and any(said in line for line in out[3])
 
 
@@ -428,7 +500,7 @@ def test_ctrl_c_while_the_core_is_held(tmp_path, monkeypatch, capsys):
         flash_stopped.run(lambda: _he(tmp_path, monkeypatch))
     assert fake.log == ["look", "hold", "check", "look"]  # no session after the signal
     said = capsys.readouterr().err.rstrip("\n")
-    assert said.endswith("The M55-HP may still be halted by tan. `tan reset` starts it again.")
+    assert said.endswith(f"The M55-HP may still be halted by tan. {ADVICE}")
     assert len(_notes()) == 1
 
 
@@ -467,8 +539,8 @@ class RawTwoCores(raw.FakeJlink):
         return super()._spawn(argv, script, *args, **kw)
 
 
-#: The flash device names no core: the halt check comes first.
-LATE = ["check", "look", "hold", "look", "write"]
+#: The flash device names no core: the halt check comes first, and once more after the halt.
+LATE = ["check", "look", "hold", "check", "look", "write"]
 
 
 def _raw(tmp_path, monkeypatch, **kw):
@@ -484,14 +556,58 @@ def test_raw_holds_the_core_and_leaves_it_halted(tmp_path, monkeypatch):
     assert out[0] == 0, out[1]
     assert fake.log == LATE and fake.chip.status[HP.address] & 0x20000
     said = _issue(out, LEFT).message
-    assert "The M55-HP is halted and stays halted, because tan sent no reset" in said
-    assert said.endswith("`tan reset` starts it again.")
+    # A session of this device can take the held core and let it go on, so tan is not sure.
+    assert "or a J-Link session may have let the core go on, so tan does not know" in said
+    assert said.endswith(ADVICE) and _other(out)["stayedHalted"] is False
 
 
 def test_raw_holds_the_core_that_j_link_does_not_halt(tmp_path, monkeypatch):
     fake, out = _raw(tmp_path, monkeypatch, dtcmcr="00000059")
     assert out[0] == 0 and fake.log == LATE
-    assert (_other(out)["core"], _other(out)["port"], _other(out)["state"]) == ("m55_he", "0x00300000", "held")
+    assert (_other(out)["core"], _other(out)["port"]) == ("m55_he", "0x00300000")
+    assert (_other(out)["state"], _other(out)["reason"]) == ("not-held", "core-of-the-write-not-known")
+    said = _issue(out, NOT_HELD).message
+    assert "tan halted the M55-HE before the write, but cannot prove that it stayed halted" in said
+
+
+def _other_core_answers(monkeypatch, fake, dtcmcr):
+    """The sessions of tan have woken the M55-HP, so from the HOLD on J-Link finds another core."""
+    real = fake.chip.line
+
+    def line(text):
+        if text == "WriteAP 3 0xA05F0003":
+            fake.dtcmcr = dtcmcr
+        return real(text)
+
+    monkeypatch.setattr(fake.chip, "line", line)
+
+
+@pytest.mark.parametrize("dtcmcr", ["00000059", "00000051"], ids=["the other core", "not known"])
+@pytest.mark.parametrize("repair", [False, True])
+def test_j_link_takes_another_core_after_the_hold(tmp_path, monkeypatch, dtcmcr, repair):
+    monkeypatch.setattr(flash_other_core.OtherCore, "_earlier_open", lambda _self: repair)
+    fake = TwoCores(monkeypatch)
+    _other_core_answers(monkeypatch, fake, dtcmcr)
+    out = _he(tmp_path, monkeypatch, device="PART_PROFILE")
+    hold = fake.log.index("hold")
+    assert fake.log[hold - 1: hold + 2] == ["look", "hold", "check"]
+    assert _other(out)["reason"] == "core-of-the-write-not-known"
+    if repair:
+        assert out[0] == 0 and _other(out)["state"] == "not-held" and NOT_HELD in _codes(out)
+        return
+    assert out[0] == 1 and "write" not in fake.log and _codes(out)[0] == STOPPED and _records() == []
+    assert "names no core, so J-Link looks for one in each session" in _message(out)
+    assert not fake.halted and _notes() == []
+
+
+def test_the_second_halt_check_fails(tmp_path, monkeypatch):
+    """The core that writes does not halt any more: tan writes nothing, and lets the other one go on."""
+    fake = TwoCores(monkeypatch, after=lambda _n, _script, _board, text: text.replace(
+        "00130003", "01010001") if "hold" in fake.log else None)
+    out = _he(tmp_path, monkeypatch, device="PART_PROFILE")
+    assert out[0] == 1 and "write" not in fake.log and fake.log[-2:] == ["look", "release"]
+    assert not fake.halted and _notes() == [] and _records() == []
+    assert "The core did not halt" in _message(out) and STOPPED not in _codes(out)  # the reason of that check
 
 
 @pytest.mark.parametrize("dtcmcr", [None, "00000051"], ids=["not read", "512 KB"])
@@ -514,8 +630,39 @@ def test_a_flash_device_without_a_core(tmp_path, monkeypatch, dtcmcr):
     known = dtcmcr == "00000049"
     before = [name for name in fake.log[: fake.log.index("write")] if name != "check"]
     assert before == ["look", "hold", "look"] * known and fake.log[0] == "check"
-    assert _other(out)["state"] == ("held" if known else "not-held")
-    assert (NOT_HELD in _codes(out)) is not known and not fake.halted and _notes() == []
+    assert not known or fake.log[fake.log.index("write") - 4:][:4] == ["look", "hold", "check", "look"]
+    # Never `held`: no recorded output of a write session names the core that J-Link took.
+    assert (_other(out)["state"], _other(out)["reason"]) == ("not-held", "core-of-the-write-not-known")
+    assert NOT_HELD in _codes(out) and not fake.halted and _notes() == []
+
+
+@pytest.mark.parametrize("options, left", [({}, "runs-without-a-reset"), ({"no_reset": True}, "no-reset")])
+def test_a_session_after_the_write_lets_the_core_go_on(tmp_path, monkeypatch, options, left):
+    """With such a device name the compare after the write can take the held core, and its end frees it."""
+    fake = TwoCores(monkeypatch, pin_reset=False)
+    monkeypatch.setattr(fake, "_note", lambda name, real=fake._note: (
+        real(name), "write" in fake.log and name in ("check", "after") and fake.chip.status.update(
+            {HP.address: RUNS})))
+    out = _he(tmp_path, monkeypatch, device="PART_PROFILE", probe_kwargs=options)
+    assert out[0] == 0 and "release" not in fake.log and not fake.halted
+    found = _other(out)
+    assert (found["leftHalted"], found["released"], found["stayedHalted"]) == (left, None, False)
+    assert len(_notes()) == 1 and _issue(out, LEFT).message.endswith(ADVICE)
+
+
+@pytest.mark.parametrize("no_reset", [False, True])
+def test_a_good_write_while_an_earlier_one_stays_open(tmp_path, monkeypatch, no_reset):
+    """To run the good command again does not repair the earlier flash, and no reset is safe."""
+    backup.save_record(
+        backup.default_store(os.environ), "m55_he", [(Region("atoc", 0x80300A50, 16), b"\1" * 16)],
+        {0x80300000: b"\x33" * 0x4000}, probe_serial=None, usb_path="9-9")
+    backup.set_jlink_may_run(_records()[0], False)
+    TwoCores(monkeypatch, pin_reset=HALTED)
+    out = _he(tmp_path, monkeypatch, probe_kwargs={"no_reset": no_reset})
+    assert out[0] == 0 and "flash.backup-open" in _codes(out), _message(out)
+    said = _issue(out, LEFT).message
+    assert "Keep the board switched on and do not reset it" in said and "`flash.backup-open` says how" in said
+    assert "same command again" not in said and "tan reset" not in said and "off and on" not in said
 
 
 def test_a_failed_raw_write_leaves_it_halted(tmp_path, monkeypatch):

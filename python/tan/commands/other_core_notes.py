@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The note that tan halts the other M55 of a board (tan-cli#1825), beside those of `jlink_notes`.
 
-It is there before HOLD, so also when tan is killed, and goes when the core goes on or the board has restarted.
-The next tan command with this probe says it. It is about the probe: tan cannot know whether another board is
+It is there before HOLD, so also when tan is killed, and goes only when tan has seen that the core goes on. The
+next tan command with this probe says it. It is about the probe: tan cannot know whether another board is
 connected to it now. So it stops no write and no reset, and only DHCSR says whether the core is halted. It
 stops only a `tan probe` that would connect to the halted core (`refuses`)."""
 from __future__ import annotations
@@ -12,6 +12,7 @@ import json
 import os
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -35,7 +36,7 @@ class Note:
     usb_path: str
     core: str
     at: float
-    #: a reset of the board was sent after it, but nobody saw the board restart
+    #: a reset of the board was sent after it, but nobody saw that this core runs
     reset_sent: bool = False
 
 
@@ -116,22 +117,23 @@ def clear(names: jlink_notes.Names, own: Path | None = None) -> None:
     _remove(sure(names, own))
 
 
-def reset_sent(names: jlink_notes.Names, seen: bool) -> None:
-    """After `tan reset`. `seen`: the board was seen to restart."""
-    if seen:
-        clear(names)
-        return
-    for note in sure(names):
+def reset_sent(names: jlink_notes.Names, own: Path | None = None) -> None:
+    """After `tan reset`, or after a good flash whose core does not answer: the note stays, but it blocks nothing
+    and tan does not say it any more. Also when the console showed a restart: that is only one core, and nobody
+    has measured that a reset starts the halted one."""
+    for note in sure(names, own):
         _save(replace(note, reset_sent=True))
 
 
-def refuses(names: jlink_notes.Names, address: int | None) -> str | None:
+def refuses(names: jlink_notes.Names, address: int | None, source: Callable[[str], str | None]) -> str | None:
     """Why `tan probe` must not connect: a core of this board is halted, and tan did not give J-Link the
-    port of the other one. `address`: the one that it gave, `None` when J-Link chooses."""
+    port of the other one. `address`: the one that it gave, `None` when J-Link chooses. `source`: how tan
+    would get the port of a core (`probe_plan.ap_pin`)."""
     for note in of(names):
         other = writes_with(note.core)
         if not note.reset_sent and address != PROVEN_PORTS[E8_SILICON][other]:
-            return messages.probe_refused(note.core, other)
+            return messages.probe_refused(
+                note.core, other, source(other), str(note.path), may_be_open(*names), note in sure(names))
     return None
 
 

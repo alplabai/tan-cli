@@ -114,6 +114,7 @@ class BootList:
         self._plan: FlashPlan | None = None
         self._folder = ""
         self.new_names: tuple[str, ...] = ()  # the programs in the new list
+        self.new: AtocTable | None = None  # the new list itself
         self._show(AtocTable(core.NOT_READ, core.NOT_READ_WHY), None)
 
     def _show(self, table: AtocTable, decision: AtocDecision | None) -> None:
@@ -272,7 +273,7 @@ class BootList:
         from tan.commands.flash_sector_guard import size_measured
 
         package = next((data for name, _address, data in images if name == "atoc"), b"")
-        new = parse_package(package, region)
+        self.new = new = parse_package(package, region)
         self.new_names = tuple(e.name for e in new.entries)
         said = self._map()
         report = said or AtocReport(

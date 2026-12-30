@@ -166,7 +166,7 @@ class Lease:
         if not jlink_notes.rest(self.guard, self.jlink_exe):
             return Refusal(CODE_VERIFY_FAILED, messages.for_a_reader(
                 jlink_notes.messages.probe_not_stable()))
-        if self.holder.command != "tan reset":  # it starts the core again
+        if self.holder.command != "tan reset":  # what the note advises; it marks the note itself
             other_core_notes.say(names)
         return None
 

@@ -8,6 +8,9 @@ import os
 import pytest
 
 from tan.commands import other_core_notes as notes
+from tan.core import flash_backup as backup
+from tan.core import other_core_messages as messages
+from tan.core.sector_pad import Region
 
 PROBE = ("999000001", None)
 #: `(names of the note, names of the later command)`
@@ -39,18 +42,49 @@ def _earlier(names, core="m55_hp"):
     return path
 
 
-def test_a_reset_that_nobody_saw_keeps_the_note_quiet(capsys):
+def _refuses(names):
+    return notes.refuses(names, None, lambda _core: "core-name")
+
+
+def test_a_reset_keeps_the_note_quiet(capsys):
     notes.halted(PROBE, "m55_hp")
     notes.say(PROBE)
     assert capsys.readouterr().err == ""  # the run that made it tells its user itself
     notes._own.clear()
     notes.say(PROBE)
     assert EARLIER in capsys.readouterr().err
-    notes.reset_sent(PROBE, False)
+    assert _refuses(PROBE)
+    notes.reset_sent(PROBE)
     notes.say(PROBE)
-    assert capsys.readouterr().err == "" and len(_all()) == 1
-    notes.reset_sent(PROBE, True)
-    assert _all() == []
+    assert capsys.readouterr().err == "" and len(_all()) == 1 and _refuses(PROBE) is None
+
+
+def _open_flash():
+    """An earlier flash of the board on this probe that did not end well."""
+    record = backup.save_record(
+        backup.default_store(os.environ), "m55_he", [(Region("atoc", 0x80300A50, 16), b"\1" * 16)],
+        {0x80300000: b"\x33" * 0x4000}, probe_serial=PROBE[0])
+    backup.set_jlink_may_run(record, False)
+
+
+def _damaged_record():
+    """tan cannot read it, so it can be of this board."""
+    _open_flash()
+    (path,) = (p for p in backup.default_store(os.environ).rglob("*.json"))
+    path.write_text("{", encoding="utf-8")
+
+
+@pytest.mark.parametrize("before", [_open_flash, _damaged_record])
+def test_no_restart_is_advised_while_a_write_may_be_open(capsys, before):
+    _earlier(PROBE)
+    notes.say(PROBE)
+    said = capsys.readouterr().err
+    assert messages.RESET in said and "`tan reset`" in _refuses(PROBE)
+    before()
+    notes.say(PROBE)
+    for text in (capsys.readouterr().err, _refuses(PROBE)):
+        assert "keep it switched on" in text
+        assert "tan reset" not in text and "off and on" not in text
 
 
 @pytest.mark.parametrize("text", ["", "{", "[]", json.dumps({"serial": "1"})])
@@ -77,9 +111,9 @@ def test_perhaps_another_probe(capsys, made, names):
     notes.say(names)
     said = capsys.readouterr().err
     assert EARLIER in said and f"delete {path} when" in said
-    assert notes.sure(names) == [] and notes.refuses(names, None)
-    notes.reset_sent(names, False)
-    notes.reset_sent(names, True)
+    refused = _refuses(names)
+    assert notes.sure(names) == [] and f"delete {path}." in refused and "tan reset" not in refused
+    notes.reset_sent(names)
     notes.clear(names)
     notes.halted(names, "m55_hp")
     assert path.is_file() and not json.loads(path.read_bytes())["resetSent"]
@@ -93,7 +127,7 @@ def test_another_probe(capsys, made, names):
     path = _earlier(made)
     notes.say(names)
     notes.clear(names)
-    assert capsys.readouterr().err == "" and path.is_file() and notes.refuses(names, None) is None
+    assert capsys.readouterr().err == "" and path.is_file() and _refuses(names) is None
 
 
 def test_a_new_note_replaces_the_old_one():

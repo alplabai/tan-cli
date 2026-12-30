@@ -166,8 +166,8 @@ def _on(guard, issue: Issue | None) -> Issue | None:
 
 
 def _pulsed(guard, done: _Result) -> _Result:
-    """The pulse was sent, so a core that an earlier `tan flash` left halted goes on (tan-cli#1825)."""
-    other_core_notes.reset_sent(probe_names(guard), done[1].get("resetObserved") is True)
+    """The pulse was sent: the note about a core that an earlier `tan flash` left halted ends (tan-cli#1825)."""
+    other_core_notes.reset_sent(probe_names(guard))
     return done
 
 

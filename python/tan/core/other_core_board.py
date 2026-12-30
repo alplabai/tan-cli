@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from enum import StrEnum
 
+from tan.core import dhcsr
+
 # ── M0: the sessions ────────────────────────────────────────────────────────
 
 # `jlink_session.most` allows 3 for `NO_STATE` and `NO_HALT`. More `LOOKS` or `HOLDS` need more there; a test
@@ -50,3 +52,9 @@ GOES_ON = frozenset({Port.SILENT, Port.ANOTHER})
 # Nobody has measured yet whether J-Link's pin reset (`RSetType 2`, `r`) starts a core that DHCSR holds, so no
 # code depends on it: tan reads the port once after the reset (`other_core_plan.at_end`). M3 also has to show
 # that this READ does not come before the core answers again.
+
+#: Bit 25 of DHCSR, S_RESET_ST: the core was reset since DHCSR was read the last time. Only with this mark does
+#: tan believe that the reset after the write reached the core, and only then may it release it or say that it
+#: runs. MEASURE IN M3, BEFORE THE MERGE: J-Link's write and reset session, or the compare after it, may read
+#: DHCSR of this core too and so clear the mark. Then every good write would end with a warning.
+RESET_MARK = dhcsr.S_RESET_ST

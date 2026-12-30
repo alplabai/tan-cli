@@ -727,8 +727,11 @@ J-Link halts one Cortex-M55 for the write (tan-cli#1825). A program on the other
 the middle of it, for example with its watchdog. So on an Ensemble E8, `tan flash` and `--raw` also halt the
 other one, through its own debug port, in short J-Link sessions. They send no `connect`, because a `connect` that
 fails resets the board. Only `other core check` was measured on a board so far (J-Link V10.16).
-All other sessions of the flash name the core that writes, because J-Link can take the held core for the generic
-device and let it go on at the end. `tan flash --ram` does not hold the other core, and a dry run does not show it.
+All other sessions of the flash use the J-Link flash device of the write (`jlink_flash_device`). When its name ends
+with the core, for example `_HE`, they can only take that core. **When it names no core, J-Link looks for one again
+in each session**, so it can take the held core and let it go on at the end. Then tan never says `held` and always
+warns, so name the device of one core. `tan flash --ram` does not hold the other core, and a dry run does not show
+it.
 
 | Session in `data.connection` | What it does |
 |---|---|
@@ -741,8 +744,10 @@ The order is: `other core check`, `other core halt`, the halt check and all read
 `other core halt`, tan writes nothing without it. When the old data had changed and tan writes a second time, it
 repeats only that last check and sends no new `other core halt`. When the J-Link flash device names no core, tan
 learns from the halt check which one J-Link halts (`haltCheck.coreProof.dtcmKb`), so the first two sessions come
-after it. All this makes a flash about 6 s longer, with the check after the reset. This is not measured yet: it is
-four sessions of 1.32 s, the time of one measured check, and the 1 s inside `other core halt`.
+after it. Then the halt check runs once more and must show the same core. All this makes a flash about 6 s longer,
+with the check after the reset: four sessions of 1.32 s, the time of one measured check, and the 1 s inside
+`other core halt`. That leaves out the list of the probes, which tan reads before each of these sessions, and the
+second halt check. The whole time is not measured yet.
 
 | What the checks find | What tan does |
 |---|---|
@@ -752,6 +757,8 @@ four sessions of 1.32 s, the time of one measured check, and the 1 s inside `oth
 | A Cortex-M55 answers, but its DTCM does not have the size that the SDK metadata has for this core | It halts nothing and writes nothing, as when the core does not halt. The message has the value that it read and the size in the metadata. |
 | J-Link itself halted the core that tan holds, by its DTCM size, so nothing halts the core that the flash device names | It writes nothing: `flash.other-core-not-stopped`, `reason` is `jlink-halts-this-core`. While an earlier flash of this board is still open, it writes and warns: `state` is `not-held`, `flash.other-core-not-held`. |
 | The flash device names no core, and the halt check does not show which one J-Link halts | It writes without holding a core and warns: `state` is `not-held`, `reason` is `core-of-the-write-not-known`, `core` is `null`, `flash.other-core-not-held`. |
+| The flash device names no core, and the halt check shows two times which one J-Link halts | It halts the other one, writes, and warns, because the write session can still take another core: `state` is `not-held`, `reason` is `core-of-the-write-not-known`, `core` is the core that it halted, `flash.other-core-not-held`. |
+| The same, but the second halt check shows another core, or none | It writes nothing: `flash.other-core-not-stopped`. While an earlier flash of this board is still open, it writes and warns. |
 | Nothing answers at the port in 3 checks, or something that is no Cortex-M55 by its IDR or CPUID | It writes without holding the core: `state` is `not-held`. When the boot list starts a program on that core, or tan did not read the list (always for `--raw`), it warns: `flash.other-core-not-held`. This does not mean that the core is not running. |
 | The answers do not agree, or do not prove the core | It writes nothing, as when the core does not halt. |
 | tan knows no debug port of the Cortex-M55 cores on this chip (every chip but the Ensemble E8) | It writes as before: `state` is `not-known`. |
@@ -766,14 +773,32 @@ After the write:
 
 | How it ended | The other core |
 |---|---|
-| A good write with the reset | Nobody has measured yet whether the reset starts a halted core, so tan does one `other core check` after it. The core runs: done. It is still halted: tan sends `other core release` and checks once more. |
+| A good write with the reset | Nobody has measured yet whether the reset starts a halted core, so tan does one `other core check` after it. The next table has the four answers. |
 | The same, but the check gives no clear answer, or a signal ended the flash before it | It may still be halted, and tan says so: `released` is `null`, and the note stays. |
+| The same, but no core answers, and the new boot list starts no program on that core | This is what tan expects. It checks until three checks agree, says it in one line of text and gives no warning: `released` is `null`, `silentAfterReset` is `true`. The note stays, but it blocks nothing. Any other answer counts only when it has the mark of a reset. While an earlier flash of this board is open, tan warns as in the row above. |
+| The same, but another chip answers | The board or its connection changed. tan says so and does not advise a reset: `leftHalted` is `another-chip`. |
 | The write session had its reset, but the read-back or another check found wrong data | tan only does the `other core check` and sends no `other core release`. |
-| A good write with `--no-reset` or `--raw` | **It is halted and stays halted**, also when none of its programs lies in the written sectors: tan cannot prove that it uses nothing of what changed. `tan reset` starts it again. |
+| A good write with `--no-reset` or `--raw` | **It is halted and stays halted**, also when none of its programs lies in the written sectors: tan cannot prove that it uses nothing of what changed. When the flash device names no core, a later session can have let it go on, and tan says so. Restart the board with `tan reset`, or switch its power off and on. |
 | Nothing was written | It goes on. |
 | The write failed, or nobody knows | **It stays halted.** Its program could restart the chip while the board holds an incomplete program. Keep the board switched on, do not reset it, and run the same command again. |
 | It was halted before tan came | It stays halted. |
 | It stays halted, but the board may have restarted since the last check | tan does not know whether it is still halted, and says so. J-Link reset the board on its own, was stopped, or crashed (then the probe can restart the board some seconds later), or tan cannot tell whether the reset of a failed write was sent. |
+
+DHCSR has a mark of a reset (bit 25). After a good write it shows whether the reset has reached the other core. A
+core without it is still in the middle of its old program, and the flash memory has changed:
+
+| The first check after the reset | What tan does |
+|---|---|
+| Halted, with the mark | `other core release`, and one more check. The core runs: `released` is `true`, and the note goes. |
+| Halted, without the mark | **No release.** It stays halted, and tan warns: `released` is `false`, `leftHalted` is `reset-not-seen`, and the note stays. |
+| Not halted, with the mark | It runs: `released` is `true`, and the note goes. |
+| Not halted, without the mark | Its old program may be running, and tan warns: `released` is `null`, `leftHalted` is `runs-without-a-reset`, and the note stays. |
+
+A read of DHCSR clears the mark. Whether J-Link's own write and reset session clears it too is not measured yet.
+
+`tan reset` restarts the board, but tan has not yet proven that this also starts a halted core. If its program does
+not run after that, switch the board's power off and on. Do neither while a flash of the board may be incomplete:
+tan then says to keep the board switched on.
 
 - `flash.other-core-left-halted` says that the core stays halted, or may, and why.
 - While tan waits for an answer that you type, the other core runs. After the answer, tan halts it again and reads
@@ -782,16 +807,18 @@ After the write:
   usual, with the check after the reset. Any other Ctrl-C, SIGTERM or SIGHUP, and an error inside tan, end the
   flash without a session that lets the core go on. The message says that the core may still be halted.
 - Before it halts the core, tan leaves a note on this computer, so that the next tan command with this probe says
-  it, also after SIGKILL. A release, a flash after which the core runs, or a `tan reset` that saw the board
-  restart (`--confirm-console`) removes it. After any other `tan reset` the note stays, but tan does not say it
-  any more. tan does not see a power cycle by hand, so the next command still says it after one; `tan reset` ends
-  that too. When the note and the command do not name the probe in the same way, it can be about another board:
-  tan says it, and which file to delete, and never removes it. When tan cannot save the note, it says so before
-  it halts the core, and goes on.
+  it, also after SIGKILL. A release, or a flash after which the core runs, removes it. After `tan reset` the note
+  stays, but tan does not say it any more and it blocks nothing. That is so with `--confirm-console` too, because
+  the console shows only one core. tan does not see a power cycle by hand, so the next command still says it after
+  one; `tan reset` ends that too. When the note and the command do not name the probe in the same way, it can be
+  about another board: tan says it, and which file to delete, and never removes it. When tan cannot save the note,
+  it says so before it halts the core, and goes on.
 - While that note is there, a `tan probe` command connects only to the core that writes, because the end of a
   session on the halted core can let it go on. So `read`, `dump`, `boot-list`, `regs` and `identify --attach` need
   `--core` with that core. Without it, with the halted core, or when tan does not know the access port on this
-  chip, tan connects to nothing and says which `--core` to use (`probe.other-core-held`). Each message of
+  chip, tan connects to nothing and says which `--core` to use (`probe.other-core-held`), and `--sdk-root` or
+  `--build-root` when only that tells tan the chip. The message also names the file of the note: delete it when the
+  board was switched off since then, or when it is another board. Each message of
   `tan flash` that names `tan probe dump` has the `--core` already. `identify` without `--attach` connects to no
   core and works.
 - `jlink.otherCore` has `core`, `port`, `state` (`held`, `not-held`, `not-stopped`, `not-known`; `null`: the
@@ -799,8 +826,8 @@ After the write:
   often tan sent the halt), `reason` (why it is not held), `startedByList` (the boot list starts a program on it;
   `null`: not read), `stayedHalted`, `released` (`true`: it runs, `false`: it stays halted, `null`: tan does not
   know, or did not halt it), and `leftHalted`, which is only there when it stays halted or may: `write-not-good`,
-  `earlier-write-open`, `halted-before-tan`, `no-reset`, `reset-not-seen`, `no-session-possible` or
-  `release-failed`.
+  `earlier-write-open`, `halted-before-tan`, `no-reset`, `reset-not-seen`, `runs-without-a-reset`, `another-chip`,
+  `no-session-possible` or `release-failed`. `silentAfterReset` is only there when it is `true`.
 
 #### Known limits
 
@@ -1271,7 +1298,8 @@ advises a re-flash. A session that dies in the halt/read steps is reported as th
 fallback use a fresh session without a reset. With `--no-reset` the wording says "after a halt; no
 reset command was sent", never "before the reset".
 
-**On an Ensemble E8, `--no-reset` leaves the other Cortex-M55 halted** (tan-cli#1825). `tan reset` starts it again. See
+**On an Ensemble E8, `--no-reset` leaves the other Cortex-M55 halted** (tan-cli#1825): restart the board with
+`tan reset`, or switch its power off and on. See
 "[The other Cortex-M55 during a write](#the-other-cortex-m55-during-a-write)".
 
 `--no-reset` (tan-cli#1445) sends **no** reset/run commands: the session ends after the

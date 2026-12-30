@@ -10,6 +10,7 @@ import pytest
 
 from tan.commands import flash_other_core, flash_stopped, other_core_notes
 from tan.commands.flash_options import OldDataAnswer
+from tan.core.other_core_messages import RESET
 from tests.commands import test_flash_sector_guard as guard
 from tests.commands import test_flash_sector_guard_faults as faults
 from tests.commands import test_probe_command as probe
@@ -24,7 +25,6 @@ from tests.core.test_other_core import _Chip
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
 
-RESET = "`tan reset` starts it again."
 #: Another chip.
 STRANGER = "0x5BA02477"
 
@@ -88,7 +88,26 @@ def test_another_chip_in_a_session_of_the_hold(tmp_path, monkeypatch):
     out = _he(tmp_path, monkeypatch)
     assert out[0] == 1 and fake.log == ["look", "hold"], _message(out)
     assert [entry["status"] for entry in out[1]["entries"]] == ["failed", "skipped"]
-    assert _other(out)["leftHalted"] == "no-session-possible" and len(_notes()) == 1
+    assert _other(out)["leftHalted"] == "another-chip" and len(_notes()) == 1
+    assert "tan reset" not in _issue(out, LEFT).message  # it would reach the other board
+
+
+def test_another_chip_in_the_look_after_the_reset(tmp_path, monkeypatch):
+    fake = TwoCores(monkeypatch)
+    real = fake.chip.line
+
+    def line(text):
+        said = real(text)
+        swapped = "write" in fake.log and text.startswith("SWDReadDP")
+        return said.replace("0x4C013477", STRANGER) if swapped else said
+
+    fake.chip.line = line
+    out = _he(tmp_path, monkeypatch)
+    assert fake.log[-1] == "look" and fake.log.count("look") == 3 and len(_notes()) == 1
+    assert (_other(out)["released"], _other(out)["leftHalted"]) == (None, "another-chip")
+    said = _issue(out, LEFT).message
+    assert "then another chip answered" in said and "Check that the right board is connected" in said
+    assert "tan reset" not in said and "off and on" not in said
 
 
 def test_no_session_follows_a_signal_during_the_write(tmp_path, monkeypatch):
@@ -202,6 +221,8 @@ def test_the_older_fault_tests(tmp_path, monkeypatch, module, name, args):
     _Both.made = []
     monkeypatch.setattr(module, "JLink", _Both)
     monkeypatch.setattr(flash_other_core, "has_ports", lambda _ctx: True)
+    # Their flash device has no core in its name, which costs one more session (`test_flash_other_core`).
+    monkeypatch.setattr(flash_other_core.core_proof, "of_device", lambda _device: "m55_he")
     monkeypatch.setattr(guard, "_codes", lambda out: [c for c in _codes(out) if "other-core" not in c])
     monkeypatch.setattr(faults, "_codes", guard._codes)
     getattr(module, name)(tmp_path, monkeypatch, *args)

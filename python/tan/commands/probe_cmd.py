@@ -382,6 +382,14 @@ def _pin_source(run: _Run) -> str | None:
     return (run.report.get("apPin") or {}).get("source")
 
 
+def _source_of(run: _Run, core: str) -> str | None:
+    """The source of the pin that this command would get with `--core CORE`."""
+    try:
+        return (_ap_pin(core, run.where, run.part, run.report["manifestPresent"])[1] or {}).get("source")
+    except pp.PartConflict:
+        return "part-unresolved"
+
+
 def _checked_core(run: _Run, res: js.SessionResult) -> tuple[str, dict[str, Any]]:
     """`core_check` of one session that ended well, with the full proof when tan gave J-Link the
     port of the HE. An earlier start that never reached the target does not count (`last_start`)."""
@@ -576,7 +584,8 @@ def _run(
     run.attach, run.where = attach, (project_dir, sdk_root)
     if verb != "identify" or attach:  # it connects to a core
         given = (run.report["apPin"] or {}).get("address")
-        run.jlink.refuses = partial(other_core_notes.refuses, address=given and int(given, 16))
+        run.jlink.refuses = partial(
+            other_core_notes.refuses, address=given and int(given, 16), source=partial(_source_of, run))
     with contextlib.closing(run.jlink):
         return _verb(run, target)
 

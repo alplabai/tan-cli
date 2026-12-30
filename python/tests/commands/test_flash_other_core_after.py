@@ -15,6 +15,7 @@ from typer.testing import CliRunner
 from tan.cli import app
 from tan.commands import flash_cmd, flash_stopped, jlink_notes, other_core_notes
 from tan.commands.flash_options import OldDataAnswer
+from tan.core.other_core_messages import RESET as ADVICE
 from tan.core.ram_run import HE_AP_ADDR, HP_AP_ADDR
 from tests.commands import jlink_double
 from tests.commands import test_flash_raw as raw
@@ -84,7 +85,7 @@ def test_a_reset_in_the_write_session_is_no_hold(tmp_path, monkeypatch, no_reset
         assert LEFT not in _codes(out) and _notes() == []
         return
     assert NOT_SURE in _issue(out, LEFT).message and len(_notes()) == 1
-    assert _issue(out, LEFT).message.endswith(KEEP if bad else "`tan reset` starts it again.")
+    assert _issue(out, LEFT).message.endswith(KEEP if bad else ADVICE)
 
 
 def _marks(monkeypatch, where):
@@ -101,11 +102,12 @@ def _marks(monkeypatch, where):
 
 
 def test_a_reset_in_a_read_after_a_bad_write(tmp_path, monkeypatch):
-    """The core was held during the write, but not after it."""
+    """tan had halted the core for the write, but J-Link reset the board after it."""
     _marks(monkeypatch, lambda fake, script: "write" in fake.log and "savebin" in script and (
         "loadbin" not in script))
     fake, out = _raw(tmp_path, monkeypatch, write_rc=1)
-    assert out[0] == 1 and fake.log[-1] == "check" and _other(out)["state"] == "held"
+    assert out[0] == 1 and fake.log[-1] == "check"
+    assert _other(out)["reason"] == "core-of-the-write-not-known"  # and not `RESET_IN_WRITE`
     said = _issue(out, LEFT).message
     assert NOT_SURE in said and said.endswith(KEEP) and "stays halted" not in said
 
@@ -214,7 +216,7 @@ def test_sigterm_during_the_write(tmp_path, monkeypatch, capsys, bad):
     assert out[0] == 1 and fake.log[-1] == "write" and out[1]["interrupted"] == "SIGTERM"
     assert fake.halted and len(_notes()) == 1
     said = _issue(out, LEFT).message
-    assert said.endswith(KEEP if bad else "`tan reset` starts it again.")
+    assert said.endswith(KEEP if bad else ADVICE)
     capsys.readouterr()
     _next(monkeypatch, fake)
     _he(tmp_path, monkeypatch, probe_kwargs={"old_data": KEPT})
@@ -326,8 +328,9 @@ def test_the_reset_command_ends_the_note(tools, monkeypatch, capsys, seen):
         args += ["--confirm-console", "rfc2217://gw:4001", "--expect", "Zephyr"]
     done = CliRunner().invoke(app, args)
     assert done.exit_code == 0, done.output
-    assert EARLIER not in done.output  # it starts the core again
-    assert _notes() == [] if seen else [n.reset_sent for n in _notes()] == [True]
+    assert EARLIER not in done.output  # it does what the note advises
+    # The console shows one core, and nobody has measured that a reset starts the halted one.
+    assert [n.reset_sent for n in _notes()] == [True]
     other_core_notes.say(PROBE)
     assert capsys.readouterr().err == ""
 
@@ -359,6 +362,8 @@ def test_a_probe_connects_only_to_the_core_that_writes(tools, monkeypatch, held,
     assert f"An earlier tan halted the {names[held]}" in issues[0].message
     other = "m55_he" if held == "m55_hp" else "m55_hp"
     assert f"again with `--core {other}`." in issues[0].message
+    (note,) = _notes()
+    assert f"this is another board, delete {note.path}." in issues[0].message
 
 
 def test_a_probe_without_a_known_port_is_refused(tools, monkeypatch):
@@ -366,8 +371,10 @@ def test_a_probe_without_a_known_port_is_refused(tools, monkeypatch):
     _held()
     fake = probe.FakeJlink(monkeypatch)
     build = probe._manifest(tools)
-    rc, _data, issues, _l = probe._run(tools, "read", "0x80010000", core="m55_he", build_root=build)
-    assert rc == 1 and issues[-1].code == "probe.other-core-held" and _connected(fake) == []
+    for core in ("m55_he", None):
+        rc, _data, issues, _l = probe._run(tools, "read", "0x80010000", core=core, build_root=build)
+        assert rc == 1 and issues[-1].code == "probe.other-core-held" and _connected(fake) == []
+        assert "again with `--core m55_he --sdk-root <alp-sdk checkout>`" in issues[-1].message
 
 
 @pytest.mark.parametrize("why", ["dp level", "another probe", "reset sent", "no note"])
@@ -377,7 +384,7 @@ def test_a_probe_that_can_do_no_harm_is_not_refused(tools, monkeypatch, why):
     elif why != "no note":
         _held()
     if why == "reset sent":
-        other_core_notes.reset_sent(PROBE, False)
+        other_core_notes.reset_sent(PROBE)
     probe.FakeJlink(monkeypatch)
     verb = ("identify",) if why == "dp level" else ("read", "0x80010000")
     rc, _data, issues, _l = probe._run(tools, *verb)

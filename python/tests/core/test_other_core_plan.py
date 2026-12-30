@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+from dataclasses import replace
 
 import pytest
 
@@ -11,6 +12,7 @@ from tan.core import other_core_board as board
 from tan.core import other_core_messages as words
 from tan.core import other_core_plan as plan
 from tan.core.ap_access import script
+from tan.core.atoc_table import FLAG_BOOT, FLAG_DEFERRED, AtocEntry, AtocTable
 from tan.core.jlink_read_script import NotAllowed, Only, refuse_others
 from tan.core.jlink_session import Again, full_script, most
 from tan.core.other_core import Result, State
@@ -18,6 +20,7 @@ from tan.core.other_core_plan import End, Facts, Next, Why, Write
 from tan.core.ram_run import HE_AP_ADDR, HP_AP_ADDR
 from tests.core.test_other_core import READ, _Chip
 
+KEEP = "Keep the board switched on and do not reset it; run the same command again."
 HP = oc.Port("m55_hp", HP_AP_ADDR, 1024.0)
 HE = oc.Port("m55_he", HE_AP_ADDR, 256.0)
 STEPS = {"read": oc.read_steps, "hold": oc.hold_steps, "release": oc.release_steps}
@@ -138,29 +141,80 @@ def test_a_core_that_was_halted_before_tan(dhcsr, wanted):
 
 
 SENT = {"reset_sent": True}
-UNCLEAR = State.NOT_PROVEN
+#: The first look after the reset, with the mark of a reset and without it.
+FREE, HELD, OLD_FREE, OLD_HELD = (
+    (State.FREE, True), (State.HELD, True), (State.FREE, False), (State.HELD, False))
+NONE, UNCLEAR, SILENT = (None,), (State.NOT_PROVEN,), (State.NO_ANSWER,)
 
 
 @pytest.mark.parametrize("facts, now, wanted", [
-    (Facts(Write.GOOD, **SENT), None, (End.LOOK, None)),
-    (Facts(Write.GOOD, **SENT, restarted=True), None, (End.LOOK, None)),
-    (Facts(Write.GOOD, **SENT, reachable=False), None, (End.UNKNOWN, Why.RESET_NOT_SEEN)),
-    (Facts(Write.GOOD, **SENT, halted_before=True, reachable=False), None, (End.UNKNOWN, Why.RESET_NOT_SEEN)),
-    (Facts(Write.GOOD, **SENT), State.FREE, (End.RUNS, None)),
-    (Facts(Write.GOOD, **SENT), State.HELD, (End.RELEASE, None)),
+    (Facts(Write.GOOD, **SENT), NONE, (End.LOOK, None)),
+    (Facts(Write.GOOD, **SENT, restarted=True), NONE, (End.LOOK, None)),
+    (Facts(Write.GOOD, **SENT, reachable=False), NONE, (End.UNKNOWN, Why.RESET_NOT_SEEN)),
+    (Facts(Write.GOOD, **SENT, halted_before=True, reachable=False), NONE, (End.UNKNOWN, Why.RESET_NOT_SEEN)),
+    # The four cases.
+    (Facts(Write.GOOD, **SENT), HELD, (End.RELEASE, None)),
+    (Facts(Write.GOOD, **SENT), OLD_HELD, (End.STAYS, Why.RESET_NOT_SEEN)),
+    (Facts(Write.GOOD, **SENT), FREE, (End.RUNS, None)),
+    (Facts(Write.GOOD, **SENT), OLD_FREE, (End.UNKNOWN, Why.RUNS_UNRESET)),
+    (Facts(Write.GOOD, **SENT, restarted=True), OLD_HELD, (End.STAYS, Why.RESET_NOT_SEEN)),
     (Facts(Write.GOOD, **SENT), UNCLEAR, (End.UNKNOWN, Why.RESET_NOT_SEEN)),
-    (Facts(Write.GOOD, **SENT, halted_before=True), State.HELD, (End.STAYS, Why.HALTED_BEFORE)),
-    (Facts(Write.GOOD, **SENT, halted_before=True, by_tan=True), State.HELD, (End.RELEASE, None)),
-    (Facts(Write.GOOD, **SENT, halted_before=True, by_tan=True, earlier_open=True), State.HELD,
+    (Facts(Write.GOOD, **SENT, halted_before=True), HELD, (End.STAYS, Why.HALTED_BEFORE)),
+    (Facts(Write.GOOD, **SENT, halted_before=True, by_tan=True), HELD, (End.RELEASE, None)),
+    (Facts(Write.GOOD, **SENT, halted_before=True, by_tan=True), OLD_HELD, (End.STAYS, Why.RESET_NOT_SEEN)),
+    (Facts(Write.GOOD, **SENT, halted_before=True, by_tan=True, earlier_open=True), HELD,
      (End.STAYS, Why.EARLIER_WRITE)),
-    (Facts(Write.UNSURE, **SENT), None, (End.LOOK, None)),
-    (Facts(Write.UNSURE, **SENT, reachable=False), None, (End.UNKNOWN, Why.WRITE_NOT_GOOD)),
-    (Facts(Write.UNSURE, **SENT), State.FREE, (End.RUNS, None)),
-    (Facts(Write.UNSURE, **SENT, restarted=True), State.HELD, (End.STAYS, Why.WRITE_NOT_GOOD)),
+    (Facts(Write.UNSURE, **SENT), NONE, (End.LOOK, None)),
+    (Facts(Write.UNSURE, **SENT, reachable=False), NONE, (End.UNKNOWN, Why.WRITE_NOT_GOOD)),
+    (Facts(Write.UNSURE, **SENT), FREE, (End.RUNS, None)),
+    (Facts(Write.UNSURE, **SENT), OLD_FREE, (End.UNKNOWN, Why.WRITE_NOT_GOOD)),
+    (Facts(Write.UNSURE, **SENT, restarted=True), HELD, (End.STAYS, Why.WRITE_NOT_GOOD)),
     (Facts(Write.UNSURE, **SENT), UNCLEAR, (End.UNKNOWN, Why.WRITE_NOT_GOOD)),
+    # No answer, three times.
+    (Facts(Write.GOOD, **SENT, starts_nothing=True), SILENT, (End.SILENT, None)),
+    (Facts(Write.GOOD, **SENT), SILENT, (End.UNKNOWN, Why.RESET_NOT_SEEN)),
+    (Facts(Write.GOOD, **SENT, starts_nothing=True, earlier_open=True), SILENT,
+     (End.UNKNOWN, Why.RESET_NOT_SEEN)),
+    (Facts(Write.UNSURE, **SENT, starts_nothing=True), SILENT, (End.UNKNOWN, Why.WRITE_NOT_GOOD)),
 ])
 def test_the_end_after_a_reset(facts, now, wanted):
-    assert plan.at_end(facts, now) == wanted
+    assert plan.at_end(facts, *now) == wanted
+
+
+def _end_looks(*said):
+    """`judge_end` of READs with these DHCSR values; `None`: no answer."""
+    return [oc.judge_end(HP, _Chip(**({"dead": (HP.address,)} if word is None else {"status": word})).run(
+        oc.read_steps(HP)), "", 0) for word in said]
+
+
+RUNNING, STANDING, MARK = 0x01010000, 0x00130003, 0x02000000
+
+
+@pytest.mark.parametrize("said, wanted", [
+    ((None,), None), ((None, None), None), ((None, None, None), (State.NO_ANSWER, False)),
+    ((RUNNING,), (State.FREE, False)), ((STANDING | MARK,), (State.HELD, True)),
+    # The first look can have cleared the mark, so it only counts when it is there.
+    ((None, RUNNING), (State.NOT_PROVEN, False)), ((None, STANDING), (State.NOT_PROVEN, False)),
+    ((None, RUNNING | MARK), (State.FREE, True)), ((None, None, STANDING | MARK), (State.HELD, True)),
+])
+def test_the_looks_at_a_core_without_a_program(said, wanted):
+    found = oc.settle_end(_end_looks(*said))
+    assert (found and (found.state, found.was_reset)) == wanted
+
+
+def test_two_kinds_of_silence_after_a_reset_do_not_agree():
+    looks = _end_looks(None, None, None)
+    looks[1] = replace(looks[1], silence="0x00000000")
+    assert oc.settle_end(looks).state is State.NOT_PROVEN
+
+
+@pytest.mark.parametrize("state, flags, core, wanted", [
+    ("ok", FLAG_BOOT, "M55_HE", True), ("ok", FLAG_BOOT, "M55_HP", False), ("ok", FLAG_DEFERRED, "M55_HP", False),
+    ("ok", 0, "M55_HP", True), ("ok", FLAG_BOOT, None, True), ("unreadable", FLAG_BOOT, "M55_HE", False)])
+def test_the_new_list_starts_nothing_on_the_core(state, flags, core, wanted):
+    entry = AtocEntry("a", 0x80000000, 16, 1, flags, "1.0.0", core, 0x80000010, "", None, 0, None, "")
+    assert plan.starts_nothing("m55_hp", AtocTable(state, entries=(entry,))) is wanted
+    assert not plan.starts_nothing("m55_hp", None)
 
 
 @pytest.mark.parametrize("facts, wanted", [
@@ -186,21 +240,25 @@ def test_the_end(facts, wanted):
 
 
 ALL = [Facts(*row) for row in itertools.product(
-    Write, *[(True, False)] * 6)]
+    Write, *[(True, False)] * 7)]
 
 
-@pytest.mark.parametrize("now", [None, State.FREE, State.HELD, State.NOT_PROVEN])
-def test_a_core_is_only_released_when_that_can_do_no_harm(now):
+@pytest.mark.parametrize("was_reset", [False, True])
+@pytest.mark.parametrize("now", [None, State.FREE, State.HELD, State.NO_ANSWER, State.NOT_PROVEN])
+def test_a_core_is_only_released_when_that_can_do_no_harm(now, was_reset):
+    if was_reset and now not in (State.FREE, State.HELD):
+        return
     for facts in ALL:
         if now is not None and not (facts.write is not Write.NOTHING and facts.reset_sent and facts.reachable):
             continue  # tan looks only then
-        end, why = plan.at_end(facts, now)
-        assert (why is None) == (end in (End.RELEASE, End.RUNS, End.LOOK))
-        assert end is not End.RUNS or now is State.FREE
+        end, why = plan.at_end(facts, now, was_reset)
+        assert (why is None) == (end in (End.RELEASE, End.RUNS, End.LOOK, End.SILENT))
+        assert end is not End.RUNS or now is State.FREE and was_reset
         assert end is not End.LOOK or now is None
+        assert end is not End.SILENT or now is State.NO_ANSWER and facts.starts_nothing
         if end is End.RELEASE:
             assert facts.reachable
-            assert facts.write is Write.NOTHING or facts.write is Write.GOOD and now is State.HELD
+            assert facts.write is Write.NOTHING or facts.write is Write.GOOD and now is State.HELD and was_reset
             assert not (facts.halted_before and (facts.earlier_open or not facts.by_tan))
         if end is End.STAYS:
             assert now is State.HELD or not facts.restarted
@@ -210,15 +268,39 @@ def test_a_core_is_only_released_when_that_can_do_no_harm(now):
 
 
 def test_no_reset_is_advised_while_the_board_can_hold_half_a_program():
-    for why, earlier, nothing, stays in itertools.product(Why, *[(True, False)] * 3):
-        said = words.left_halted("m55_hp", why, earlier, nothing, stays)
+    for why, earlier, nothing, stays, good in itertools.product(Why, *[(True, False)] * 4):
+        said = words.left_halted("m55_hp", why, earlier, nothing, stays, good and not nothing)
         assert stays or "stays halted" not in said and "leaves it halted" not in said
         bad = earlier or why in (Why.WRITE_NOT_GOOD, Why.EARLIER_WRITE)
         assert said.startswith("The M55-HP ")
-        if bad:
-            assert "tan reset" not in said
-        if why in (Why.WRITE_NOT_GOOD, Why.EARLIER_WRITE):
-            assert said.endswith("Keep the board switched on and do not reset it; run the same command again.")
+        assert not (bad or why is Why.ANOTHER_CHIP) or "tan reset" not in said and "off and on" not in said
+        if why is Why.HALTED_BEFORE:
+            continue
+        if earlier:  # to run a good write again does not repair the earlier one
+            assert "Keep the board switched on and do not reset it" in said
+            again = why is not Why.ANOTHER_CHIP and not (good and not nothing)
+            assert (KEEP in said) is again and ("`flash.backup-open`" in said) is not again
+        elif why in (Why.WRITE_NOT_GOOD, Why.EARLIER_WRITE):
+            assert said.endswith(KEEP)
+
+
+def test_an_earlier_flash_without_data_has_a_way_out_too():
+    """Then there is no `flash.backup-open`."""
+    said = words.left_halted("m55_hp", Why.NO_RESET, True, good=True, has_data=False)
+    assert said.endswith("did not end well; to repair it, run that `tan flash` again.")
+
+
+@pytest.mark.parametrize("source, option", [
+    ("silicon", "`--core m55_he`."), ("core-name", "`--core m55_he`."),
+    ("part-unresolved", "`--core m55_he --sdk-root <alp-sdk checkout>`, so that tan knows the chip."),
+    ("scan", "`--core m55_he --build-root <the build root of this board's image>`, so that tan knows the chip.")])
+@pytest.mark.parametrize("sure", [True, False])
+@pytest.mark.parametrize("is_open", ["", " An earlier flash is open."])
+def test_the_refusal_of_a_probe_leads_out(source, option, sure, is_open):
+    said = words.probe_refused("m55_hp", "m55_he", source, "/x/note.json", is_open, sure)
+    assert f"Run the command again with {option}" in said
+    assert "If the board was switched off since then, or this is another board, delete /x/note.json." in said
+    assert ("tan reset" in said) is (sure and not is_open) and is_open in said
 
 
 def test_a_core_that_does_not_answer_is_never_called_not_running():
