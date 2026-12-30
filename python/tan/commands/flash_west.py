@@ -5,7 +5,8 @@ Where the SDK names a J-Link flash device for the chip, tan has a better way, Fl
 runner before anything starts. On every other board, also an Alif Ensemble one without that device, this
 is a normal way to flash. tan cannot check what that J-Link does, but it keeps the two rules that protect
 a write: no other J-Link of tan uses the probe meanwhile (`jlink_lease`), and tan never stops it
-(`jlink_detached`), so there is no time limit and the first Ctrl-C waits.
+(`jlink_detached`), so there is no time limit and the first Ctrl-C waits. And tan never guesses: with several
+probes, `--probe-serial` or the build must name one (`with_probe`).
 
 When tan cannot read the name of the runner, it says so and does not stop `west` either. Every other
 runner and every other method of `tan flash` has no time limit either, but ends with a signal
@@ -24,22 +25,26 @@ from typing import Any
 from tan.commands import flash_atoc_guard as atoc_guard
 from tan.commands import flash_cmd as fc
 from tan.commands import (
-    flash_detached, flash_listing, flash_long_write, flash_raw, flash_stopped, jlink_lease, jlink_missing,
-    jlink_notes)
+    flash_detached, flash_listing, flash_long_write, flash_raw, flash_stopped, jlink_choice, jlink_lease,
+    jlink_missing, jlink_notes)
 from tan.commands import jlink_detached as jd
+from tan.commands.flash_old_records import Refused
 from tan.core import flash_backup as backup
 from tan.core import flow_d_messages as messages
 from tan.core import jlink_lease_messages as lease_messages
 from tan.core import west_jlink_messages as words
+from tan.core import west_probe
 from tan.core.atoc_guard import parse_domain_build_dirs, parse_flash_runner
 from tan.core.boot_list_read import ENSEMBLE
 from tan.core.flash_plan import PIPE, FlashPlan, fa_str, zephyr_west_build_dir
-from tan.core.jlink_probe import ProbeSelection, probe_set
+from tan.core.jlink_probe import CODE_AMBIGUOUS, CODE_NOT_FOUND, ProbeSelection, canon_serial, probe_set
 from tan.core.tool_lookup import resolve_program_positions
 from tan.envelope import Issue
 
 JLINK = "jlink"
 _TEMP = "tan-west-"
+#: `report["west"]["probeSource"]` for `--probe-serial`, as in `ProbeSelection.source`. The other one: `build`.
+_OPTION = "cli-serial"
 #: The codes of a refused lease (`flash_sector_guard.refusal_issue`). Any other is `flash.entry-failed`.
 _CODES = {
     jlink_lease.CODE_BUSY: "flash.probe-busy",
@@ -97,6 +102,58 @@ def _runner(flash_args: Any, build_dir: str, sdk_root: str) -> tuple[str | None,
     return (None, words.several(len(images))) if None in runners else ("/".join(sorted(runners)), "")
 
 
+def _images(flash_args: Any, build_dir: str) -> list[tuple[str | None, west_probe.Choice]]:
+    """Runner and choice of the probe of every image that `west flash` writes."""
+    domains = atoc_guard._read_text(os.path.join(build_dir, "domains.yaml"))
+    folders = [""] if domains is None else parse_domain_build_dirs(domains) or []
+    texts = [atoc_guard._read_text(os.path.join(build_dir, f, "zephyr", "runners.yaml")) or "" for f in folders]
+    named = fa_str(flash_args, "runner")
+    return [(named or parse_flash_runner(text), west_probe.choice(text)) for text in texts]
+
+
+def _takes_serial(images: list[tuple[str | None, west_probe.Choice]]) -> bool:
+    """`west` gives `--dev-id` to the runner of every image, and for another runner it means something else."""
+    return bool(images) and all(runner == JLINK and not chosen.other for runner, chosen in images)
+
+
+def takes_serial(target: Any, method: str, ctx: Any) -> bool:
+    """Whether `--probe-serial`, and no other option for the probe, can choose it for this entry."""
+    artefact = target.output_artefact or target.firmware_path
+    if method != atoc_guard.WEST_FLASH or ctx.probe_usb_path is not None or not artefact:
+        return False
+    flash_args = fc.absolutise_build_dir(target.flash_args, fc._west_cwd(ctx))
+    path = fc.resolve_artefact_path(artefact, ctx.build_root, ctx.sdk_root, fc._is_file)
+    return _takes_serial(_images(flash_args, zephyr_west_build_dir(flash_args, path)))
+
+
+def with_probe(plan: FlashPlan, ctx: Any, report: dict[str, Any], flash_args: Any, artefact: str) -> FlashPlan:
+    """`plan` with the probe of `--probe-serial`, also for `--dry-run`. Raises `Refused` when tan sees several
+    probes and neither the user nor the build chose one, or when the chosen one is not clear. `flash_args`:
+    as for `refusal`."""
+    west = report.get("west")
+    if not west or west["runner"] != JLINK:
+        return plan
+    images = _images(flash_args, zephyr_west_build_dir(flash_args, artefact))
+    ours = [chosen for runner, chosen in images if runner == JLINK]
+    if ctx.probe_serial is not None:
+        west["probeSource"] = _OPTION
+    elif ours and all(chosen.made for chosen in ours):
+        west["probeSource"] = "build"
+    guard, _ = _guard(ctx, "", west, _takes_serial(images))
+    if guard.tripped:
+        raise Refused(None, _tripped(guard, ctx, report), guard.tripped_code)
+    if ctx.probe_serial is None:
+        return plan
+    typed = any(chosen.typed for chosen in ours)
+    return replace(plan, argv=(*plan.argv, *west_probe.options(canon_serial(ctx.probe_serial), typed)))
+
+
+def _tripped(guard: Any, ctx: Any, report: dict[str, Any]) -> str:
+    if not ctx.sessions.written:
+        return guard.tripped
+    return flash_listing.refused_choice(ctx, report, guard.selection, guard.snapshot, guard.tripped)
+
+
 def notes(entry: Any) -> list[Issue]:
     west: Mapping[str, Any] = entry.extra.get("west") or {}
     refused = west.get("refused") or entry.issue_code or entry.probe_refusal
@@ -123,13 +180,10 @@ def run(plan: FlashPlan, ctx: Any, entry_id: str, report: dict[str, Any]) -> fc.
         with flash_long_write.Held() as held:
             outcome = fc._execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace)
             return held.tell(outcome, ctx, entry_id)
-    guard, probes = _guard(ctx, entry_id)
+    guard, probes = _guard(ctx, entry_id, west)  # again: the probes can have changed
     if guard and guard.tripped:
-        said = guard.tripped
-        if ctx.sessions.written:
-            said = flash_listing.refused_choice(ctx, report, guard.selection, guard.snapshot, said)
-        return WestOutcome(success=False, stderr=said, captured=ctx.capture, started=False,
-                           probe_refusal=guard.tripped_code)
+        return WestOutcome(success=False, stderr=_tripped(guard, ctx, report), captured=ctx.capture,
+                           started=False, probe_refusal=guard.tripped_code)
     if west["runner"] is None:  # tan does not know whether there will be a J-Link at all
         jlink_notes.rest(guard)  # `west` starts also when the probe is not stable: perhaps it needs none
         return _detached(plan, ctx, entry_id, west, guard)
@@ -151,11 +205,23 @@ def run(plan: FlashPlan, ctx: Any, entry_id: str, report: dict[str, Any]) -> fc.
     return replace(outcome, stderr=f"{said.rstrip()}\n{asks}")
 
 
-def _guard(ctx: Any, entry_id: str) -> tuple[Any, int | None]:
-    """For the lease and the note: the only probe that tan sees, else one without a name. `west` chooses
-    the probe, and tan cannot know which one. And how many tan sees, `None` when it cannot see them.
-    `tripped`: `west` must not start, because it would take another probe than the last one."""
+def _guard(
+    ctx: Any, entry_id: str, west: Mapping[str, Any] | None = None, by_option: bool = True,
+) -> tuple[Any, int | None]:
+    """For the lease and the note: the probe of `--probe-serial` or the only one that tan sees, else one
+    without a name. And how many J-Link can choose from, `None` when tan cannot see them. `tripped`: `west`
+    must not start, because it could take the probe of another board. `by_option`: for the words."""
+    west = west or {}
+    if west.get("probeSource") == _OPTION:
+        return _named(ctx, entry_id), 1
     selection, probes = jlink_missing.chosen(ctx.enumerate_probes or fc.enumerate_jlinks)
+    if probes and len(probes) > 1 and west.get("runner") == JLINK and "probeSource" not in west:
+        found, serials = probe_set(probes), {canon_serial(p.serial) for p in probes}
+        return fc._ProbeGuard(
+            selection, found, ctx.enumerate_probes, None, tripped_code=selection.refusal_code,
+            tripped=words.nobody_chose(jlink_choice.probes(found), by_option) if len(serials) > 1
+            else words.same_serial(serials.pop(), jlink_choice.probes(found)), ctx=ctx, entry_id=entry_id,
+        ), len(probes)
     only = probes[0] if probes and len(probes) == 1 else None
     guard = fc._ProbeGuard(
         ProbeSelection(only and only.serial, only and only.usb_path, "west", only and 1),
@@ -165,7 +231,25 @@ def _guard(ctx: Any, entry_id: str) -> tuple[Any, int | None]:
         guard.tripped = lease_messages.another_is_there(
             selection.missing, (selection.serial or "", only.usb_path), round(jlink_notes.FRESH_S / 60),
             selection.forgets)
+    if "probeSource" in west:
+        return guard, 1  # J-Link has no question
     return guard, None if probes is None else len(probes)
+
+
+def _named(ctx: Any, entry_id: str) -> Any:
+    """`_guard` for `--probe-serial`. Where tan cannot see the probes, it passes the number on unchecked."""
+    selection, probes = ProbeSelection(None, None, _OPTION, None, refusal_code=CODE_NOT_FOUND), None
+    if west_probe.is_serial(ctx.probe_serial):
+        selection, probes = jlink_missing.chosen(
+            ctx.enumerate_probes or fc.enumerate_jlinks, cli_serial=ctx.probe_serial)
+    found = probe_set(probes)
+    guard = fc._ProbeGuard(selection, found, ctx.enumerate_probes, None, ctx=ctx, entry_id=entry_id)
+    if selection.refusal_code is not None:
+        guard.tripped_code = selection.refusal_code
+        shared = selection.refusal_code == CODE_AMBIGUOUS
+        guard.tripped = words.same_serial(selection.serial, jlink_choice.probes(found)) if (
+            shared and selection.missing is None) else jlink_choice.selection_words(selection, found)
+    return guard
 
 
 def _detached(plan: FlashPlan, ctx: Any, entry_id: str, west: dict[str, Any], guard: Any) -> fc._Outcome:

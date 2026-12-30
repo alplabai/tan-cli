@@ -2282,12 +2282,12 @@ def _jlink_program(venv_bin: Path | None, jlink_exe: str | None = None) -> str:
 def _probe_selector_unsupported(
     targets: list[FlashTarget], ctx: _Context
 ) -> list[tuple[_Entry, str]]:
-    """tan-cli#1312: `--probe-serial` / `--probe-usb-path` only mean something to
-    Flow D. An entry that would flash through any other method (`west flash`
-    picks its own probe) is refused, for the WHOLE run and before any write,
-    rather than silently ignoring a selector the operator relied on."""
+    """tan-cli#1312: an entry that does not honour the given `--probe-serial` /
+    `--probe-usb-path` is refused, for the WHOLE run and before any write, rather
+    than silently ignoring a selector the operator relied on."""
     if ctx.probe_serial is None and ctx.probe_usb_path is None:
         return []
+    from tan.commands.flash_west import takes_serial
     out: list[tuple[_Entry, str]] = []
     for t in targets:
         if not t.flash_method or flash_args_has_tbd(t.flash_args):
@@ -2295,11 +2295,11 @@ def _probe_selector_unsupported(
         if helper_flash_gate(t, recovery_armed=ctx.recover, helper_filter=ctx.helper_filter):
             continue
         method = select_flash_method(t) or t.flash_method
-        if method == FLOW_D_METHOD:
+        if method == FLOW_D_METHOD or takes_serial(t, method, ctx):
             continue
         msg = (
-            f"{t.kind} '{t.id}' flashes via {method}, which does not honour "
-            "--probe-serial / --probe-usb-path (only alif_mram_jlink does); refusing "
+            f"{t.kind} '{t.id}' flashes via {method}, which does not honour --probe-serial / --probe-usb-path "
+            "(only alif_mram_jlink does, and --probe-serial also the `jlink` runner of `west flash`); refusing "
             "the whole run before any write rather than ignoring the selector."
         )
         out.append((_Entry(t.kind, t.id, method, "failed", 1, msg), msg))
@@ -3274,12 +3274,12 @@ def _flash_entry_body(
         extra_apps=tuple((i, sh.artefact, sh.app_address) for i, sh in extras),
     )
     try:
-        plan = meta.build(inputs, available)
+        plan = flash_west.with_probe(meta.build(inputs, available), ctx, report, entry_flash_args, artefact_path)
     except FlashPlanError as err:
         msg = str(err)
         lines.append(_entry_head(kind, entry_id, method, target.flash_method))
         lines.append(f"  FAIL: {msg}")
-        return 1, entry(method, "failed", 1, msg), lines
+        return 1, entry(method, "failed", 1, msg, probe_refusal=getattr(err, "probe_code", None)), lines
 
     lines.append(_entry_head(kind, entry_id, method, target.flash_method))
 
@@ -5183,9 +5183,9 @@ def flash(
         help="J-Link serial to use for THIS run, overriding flash_args.jlink_serial "
         "(tan-cli#1312). Refuses (flash.probe-ambiguous) when several visible probes "
         "share that serial (serials compare canonically: 603000869 == 000603000869) "
-        "-- on a bench of cloned serials use --probe-usb-path. Refused for any method "
-        "other than alif_mram_jlink (flash.probe-selector-unsupported). "
-        "Applies to alif_mram_jlink; echoed as `probe` on the entry.",
+        "-- on a bench of cloned serials use --probe-usb-path. Applies to alif_mram_jlink "
+        "(echoed as `probe` on the entry) and to `west flash` with its `jlink` runner (as "
+        "--dev-id); refused for any other method (flash.probe-selector-unsupported).",
     ),
     probe_usb_path: str = typer.Option(
         None,

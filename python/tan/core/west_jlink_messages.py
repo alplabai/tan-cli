@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from tan.core.jlink_words import Rerun, Words
+
 #: For a chip that tan can flash itself, with all checks.
 REFUSED = (
     "`west flash` would use its `jlink` runner here, which skips the signing and all the checks that tan "
@@ -38,6 +40,23 @@ def unknown_runner(reason: str) -> str:
 
 def several(count: int) -> str:
     return f"the build has {count} images, and not each of them has a runners.yaml that names one"
+
+
+_ONLY_ONE = " When no other program uses a probe, connect only the one of this board and run the command again."
+
+
+def nobody_chose(found: str, by_option: bool) -> Words:
+    """Before the start. `found`: the probes. `by_option`: `--probe-serial` can name one of them here."""
+    return Words(
+        f"Several J-Link probes are connected, and nothing tells `west flash` which one to use: {found}.",
+        Rerun(" Choose the one of this board with `tan flash --probe-serial <serial number>`." if by_option
+              else _ONLY_ONE))
+
+
+def same_serial(serial: str, found: str) -> Words:
+    return Words(
+        f"Several J-Link probes have the serial number {serial}, and J-Link chooses by this number only: "
+        f"{found}.", Rerun(_ONLY_ONE))
 
 
 def unproven(log: str) -> str:
