@@ -23,7 +23,7 @@ from tan.core.ram_run import HE_AP_ADDR, HP_AP_ADDR, M55_CPUID
 RECORDED = Path(__file__).resolve().parents[1] / "fixtures" / "jlink_transcripts"
 FILES = {name: (RECORDED / "V10.16" / f"other-core-{name}.txt").read_text(encoding="utf-8")
          for name in ("read", "read-held", "hold", "release", "read-reset-mark")}
-#: In this order, one after the other: READ, HOLD, READ, RELEASE.
+#: From one round, in this order: READ, HOLD, READ, RELEASE.
 READ, HOLD, READ_HELD, RELEASE = (FILES[name] for name in ("read", "hold", "read-held", "release"))
 #: The last read of TAR in READ. `read-reset-mark` is older than these lines.
 TAR_AGAIN = ("J-Link>ReadAP 1\nReading AP register 1 = 0xE000EDF0 (0 read repetitions needed)\n"
@@ -325,6 +325,15 @@ def _held(chip, port=HP):
 
 def _is_halted(chip, port=HP):
     return chip.status[port.address] & 0x20000 != 0
+
+
+@pytest.mark.parametrize("before", [0x01110000, 0x03150000], ids=["running", "reset before the HOLD"])
+def test_a_hold_does_not_ask_what_was_before(before):
+    """A reset between READ and HOLD is allowed: the READ after HOLD decides."""
+    chip = _Chip(status=before)
+    result = oc.judge_hold(HP, chip.run(oc.hold_steps(HP)), "", 0)
+    assert (result.state, result.reason, result.before) == (State.HALT_TAKEN, None, before)
+    assert _held(chip).state is State.HELD
 
 
 @pytest.mark.parametrize("port", [HP, HE], ids=["hp", "he"])
