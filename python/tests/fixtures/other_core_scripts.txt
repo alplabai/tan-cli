@@ -1,0 +1,103 @@
+# READ
+exec DisableAutoUpdateFW
+si SWD
+speed 1000
+SWDSelect
+SWDReadDP 0
+ReadDP 1
+WriteDP 0 0x0000001E
+WriteDP 2 0x00000000
+WriteDP 1 0x50000000
+Sleep 50
+ReadDP 1
+WriteDP 2 0x00200DF0
+ReadAP 3
+ReadDP 3
+ReadAP 2
+ReadDP 3
+WriteDP 2 0x00200D00
+ReadAP 0
+ReadDP 3
+WriteAP 0 0x03000002
+ReadAP 0
+ReadDP 3
+WriteAP 1 0xE000ED00
+ReadAP 1
+ReadDP 3
+ReadAP 3
+ReadDP 3
+WriteAP 1 0xE001E014
+ReadAP 3
+ReadDP 3
+WriteAP 1 0xE000EDF0
+ReadAP 1
+ReadDP 3
+ReadAP 3
+ReadDP 3
+ReadDP 1
+exit
+# HOLD
+exec DisableAutoUpdateFW
+si SWD
+speed 1000
+SWDSelect
+SWDReadDP 0
+ReadDP 1
+WriteDP 0 0x0000001E
+WriteDP 2 0x00000000
+WriteDP 1 0x50000000
+Sleep 50
+ReadDP 1
+WriteDP 2 0x00200D00
+WriteDP 2 0x00200D00
+WriteAP 0 0x03000002
+WriteAP 0 0x03000002
+ReadAP 0
+ReadDP 3
+WriteAP 1 0xE000EDF0
+ReadAP 3
+ReadDP 3
+WriteAP 1 0xE000EDF0
+WriteAP 1 0xE000EDF0
+ReadAP 1
+ReadDP 3
+WriteAP 3 0xA05F0003
+ReadDP 3
+ReadAP 3
+ReadDP 3
+Sleep 1000
+ReadAP 3
+ReadDP 3
+ReadDP 1
+exit
+# RELEASE
+exec DisableAutoUpdateFW
+si SWD
+speed 1000
+SWDSelect
+SWDReadDP 0
+ReadDP 1
+WriteDP 0 0x0000001E
+WriteDP 2 0x00000000
+WriteDP 1 0x50000000
+Sleep 50
+ReadDP 1
+WriteDP 2 0x00200D00
+WriteDP 2 0x00200D00
+WriteAP 0 0x03000002
+WriteAP 0 0x03000002
+ReadAP 0
+ReadDP 3
+WriteAP 1 0xE000EDF0
+ReadAP 3
+ReadDP 3
+WriteAP 1 0xE000EDF0
+WriteAP 1 0xE000EDF0
+ReadAP 1
+ReadDP 3
+WriteAP 3 0xA05F0000
+ReadDP 3
+ReadAP 3
+ReadDP 3
+ReadDP 1
+exit

@@ -25,10 +25,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from tan.core.jlink_output import mem32_reads
+from tan.core.jlink_output import all_answers as _answers, mem32_reads
 from tan.core.ram_run import DHCSR_LINE, WRITE_FAILED
 
-_PROMPT = "J-Link>"
 _CONNECT_FAILURES = ("Cannot connect", "Could not connect", "Failed to power up DAP")
 _COMPLETED = "Script processing completed."
 #: What J-Link prints after a command that worked. V10.16: `OK` after `halt` and `go`, `OK
@@ -63,16 +62,6 @@ class Start:
 
 #: One echoed command and the lines J-Link printed for it.
 _Answer = tuple[str, "list[str]"]
-
-
-def _answers(transcript: str) -> list[_Answer]:
-    out: list[_Answer] = []
-    for line in map(str.strip, transcript.splitlines()):
-        if line.startswith(_PROMPT):
-            out.append((line[len(_PROMPT):].strip(), []))
-        elif out and line:
-            out[-1][1].append(line)
-    return out
 
 
 def _index(answers: list[_Answer], word: str) -> int | None:

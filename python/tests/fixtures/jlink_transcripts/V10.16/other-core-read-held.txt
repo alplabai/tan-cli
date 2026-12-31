@@ -1,0 +1,91 @@
+SEGGER J-Link Commander V10.16 (Compiled Dec 22 2026 14:34:55)
+DLL version V10.16, compiled Dec 22 2026 14:27:13
+
+J-Link Commander will now exit on Error
+
+J-Link Command File read successfully.
+Processing script file...
+J-Link>exec DisableAutoUpdateFW
+OK (returned: 0)
+J-Link>si SWD
+J-Link connection not established yet but required for command.
+Connecting to J-Link ...O.K.
+Firmware: J-Link compiled Aug 26 2026 13:07:02
+Hardware version: V0.00
+J-Link uptime (since boot): 0d 00h 00m 00s
+S/N: 000000000
+License(s): RDI,FlashBP,FlashDL,JFlash,GDB
+USB speed mode: High speed (480 MBit/s)
+VTref=1.780V
+Selecting SWD as current target interface.
+J-Link>speed 1000
+Selecting 1000 kHz as target interface speed
+J-Link>SWDSelect
+Select SWD by sending SWD switching sequence.
+J-Link>SWDReadDP 0
+Read DP register 0 = 0x4C013477
+J-Link>ReadDP 1
+Reading DP register 1 = 0xF0000040 (0 read repetitions needed)
+J-Link>WriteDP 0 0x0000001E
+Writing DP register 0 = 0x0000001E (0 write repetitions needed)
+J-Link>WriteDP 2 0x00000000
+Writing DP register 2 = 0x00000000 (0 write repetitions needed)
+J-Link>WriteDP 1 0x50000000
+Writing DP register 1 = 0x50000000 (0 write repetitions needed)
+J-Link>Sleep 50
+Sleep(50 ms)
+J-Link>ReadDP 1
+Reading DP register 1 = 0xF0000040 (0 read repetitions needed)
+J-Link>WriteDP 2 0x00200DF0
+Writing DP register 2 = 0x00200DF0 (0 write repetitions needed)
+J-Link>ReadAP 3
+Reading AP register 3 = 0x34770008 (0 read repetitions needed)
+J-Link>ReadDP 3
+Reading DP register 3 = 0x34770008 (0 read repetitions needed)
+J-Link>ReadAP 2
+Reading AP register 2 = 0xE00FF003 (0 read repetitions needed)
+J-Link>ReadDP 3
+Reading DP register 3 = 0xE00FF003 (0 read repetitions needed)
+J-Link>WriteDP 2 0x00200D00
+Writing DP register 2 = 0x00200D00 (0 write repetitions needed)
+J-Link>ReadAP 0
+Reading AP register 0 = 0x03800042 (0 read repetitions needed)
+J-Link>ReadDP 3
+Reading DP register 3 = 0x03800042 (0 read repetitions needed)
+J-Link>WriteAP 0 0x03000002
+Writing AP register 0 = 0x03000002 (0 write repetitions needed)
+J-Link>ReadAP 0
+Reading AP register 0 = 0x03800042 (0 read repetitions needed)
+J-Link>ReadDP 3
+Reading DP register 3 = 0x03800042 (0 read repetitions needed)
+J-Link>WriteAP 1 0xE000ED00
+Writing AP register 1 = 0xE000ED00 (0 write repetitions needed)
+J-Link>ReadAP 1
+Reading AP register 1 = 0xE000ED00 (0 read repetitions needed)
+J-Link>ReadDP 3
+Reading DP register 3 = 0xE000ED00 (0 read repetitions needed)
+J-Link>ReadAP 3
+Reading AP register 3 = 0x411FD220 (0 read repetitions needed)
+J-Link>ReadDP 3
+Reading DP register 3 = 0x411FD220 (0 read repetitions needed)
+J-Link>WriteAP 1 0xE001E014
+Writing AP register 1 = 0xE001E014 (0 write repetitions needed)
+J-Link>ReadAP 3
+Reading AP register 3 = 0x00000059 (0 read repetitions needed)
+J-Link>ReadDP 3
+Reading DP register 3 = 0x00000059 (0 read repetitions needed)
+J-Link>WriteAP 1 0xE000EDF0
+Writing AP register 1 = 0xE000EDF0 (0 write repetitions needed)
+J-Link>ReadAP 1
+Reading AP register 1 = 0xE000EDF0 (0 read repetitions needed)
+J-Link>ReadDP 3
+Reading DP register 3 = 0xE000EDF0 (0 read repetitions needed)
+J-Link>ReadAP 3
+Reading AP register 3 = 0x00130003 (0 read repetitions needed)
+J-Link>ReadDP 3
+Reading DP register 3 = 0x00130003 (0 read repetitions needed)
+J-Link>ReadDP 1
+Reading DP register 1 = 0xF0000040 (0 read repetitions needed)
+J-Link>exit
+
+Script processing completed.

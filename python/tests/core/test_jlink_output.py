@@ -76,6 +76,11 @@ SCENARIOS = {
         "ram-start-locked-up", "ram-go-while-running", "ram-setpc-refused", "halt-check",
         "halt-release", "core-size-he", "core-size-hp", "core-proof-flash", "core-proof-ram",
         "watchdog-off", "watchdog-ctrl-set", "watchdog-load-other")},
+    # Without the model of the probe.
+    **{name: {**_POWERED, "dpidr": "0x4C013477", "reached_target": True,
+              "firmware": "J-Link compiled Aug 26 2026 13:07:02"} for name in (
+        "other-core-read", "other-core-read-held", "other-core-read-reset-mark", "other-core-hold",
+        "other-core-release")},
     "hang-flash-ram": {**_OPENED, "volts": None, "completed": False, "reached_target": False},
     "crash-open": {**_OPENED, "volts": None, "completed": False, "reached_target": False},
     "crash-flash-ram": {**_OPENED, "volts": None, "completed": False, "reached_target": False},

@@ -19,7 +19,7 @@ every version there is one for.
 These read J-Link's text themselves: `jlink_crash` (where it crashed), `jlink_ending` (whether it
 ended), `jlink_probe` (the list of the probes), `probe_regs`, `dp_id`, `dhcsr`,
 `flow_d_halt`, `flow_d_sectors`, `flow_d_report`, `flow_d_running`, `flow_d_uptime` and `watchdog`
-(a write to the flash memory),
+(a write to the flash memory), `ap_access` (a debug port without `connect`),
 `ram_run`, `ram_load_check`, `ram_start`, `ram_watch` and `ram_cache` (`tan flash --ram`), and
 `tan.commands.flash_watchdog`.
 """
@@ -482,6 +482,17 @@ def session_problem(facts: JlinkFacts) -> str | None:
 def commands(transcript: str) -> list[str]:
     """The script lines J-Link echoed, in order."""
     return [ln[len(PROMPT):].strip() for ln in transcript.splitlines() if ln.startswith(PROMPT)]
+
+
+def all_answers(transcript: str) -> list[tuple[str, list[str]]]:
+    """Every command that J-Link echoed, with the lines behind it, without the empty ones."""
+    out: list[tuple[str, list[str]]] = []
+    for line in map(str.strip, transcript.splitlines()):
+        if line.startswith(PROMPT):
+            out.append((line[len(PROMPT):].strip(), []))
+        elif out and line:
+            out[-1][1].append(line)
+    return out
 
 
 def answer(transcript: str, command: str) -> str | None:
