@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Holds the M55 that a write does not halt, through its own debug port (tan-cli#1825). Pure, and not used
-by any command yet.
+"""Holds the M55 that a write does not halt, through its own debug port (tan-cli#1825). Pure: the scripts and
+the reading of their answers. `other_core_plan` decides, and `tan.commands.flash_other_core` runs them.
 
 J-Link sessions without `connect`, so J-Link does not reset the board when the core does not answer:
 
@@ -13,9 +13,7 @@ The order around a write: READ until `settle` says `proven`, HOLD, READ for `jud
 has halted. Reading DHCSR clears its mark of a reset, so nothing else may read it between HOLD and that READ,
 and that READ is not repeated.
 
-Measured with J-Link V10.16 on the M55-HP of an E1M-AEN803: READ (273 sessions), HOLD (121) and RELEASE (118),
-all with the expected verdict and without a reset. Not measured: this READ at a port that does not answer, V9.74,
-the M55-HE through this path, and a held core across a reset or a real write."""
+`other_core_board` has what was measured on the board, and what was not."""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -27,18 +25,25 @@ from tan.core import dhcsr
 from tan.core.core_proof import DTCMCR, NAMES, size_kb
 from tan.core.jlink_ending import session_end
 from tan.core.jlink_output import reset_fallbacks
+from tan.core.other_core_board import HOLD_WAIT_MS, LOOKS, RESET_MARK
+from tan.core.other_core_board import Port as Found
 from tan.core.ram_run import M55_CPUID
 
+#: Before each script. J-Link's starter puts `exec DisableAutoUpdateFW` in front, and the probe is chosen
+#: between them.
+HEAD = ("si SWD", "speed 1000")
 CPUID, DHCSR = 0xE000ED00, int(dhcsr.ADDRESS, 16)
 #: The debug port of an M55 on the E8. Both cores give the same number.
 IDR = 0x34770008
+#: Its ROM table. Measured on the M55-HP.
+BASE = 0xE00FF003
 #: Written to DHCSR: the key, then halt and debug on, or both off.
 HALT, GO = 0xA05F0003, 0xA05F0000
+WAS_RESET = "the core was reset"
 #: The blocks of the port's registers: CSW, TAR, -, DRW; and CFG, -, BASE, IDR.
 _ACCESS, _IDENTITY = 0xD00, 0xDF0
 _CSW, _TAR, _DRW = 0, 1, 3
-#: A restart asked for before the halt came up to 686 ms later (`tan.core.watchdog.WAIT_LINE`).
-_WAIT = ap.Step("Sleep 1000")
+_WAIT = ap.Step(f"Sleep {HOLD_WAIT_MS}")
 
 
 @dataclass(frozen=True)
@@ -77,6 +82,10 @@ class Result:
     dpidr: int | None = None
     #: `SILENT_ONCE`: the kind of silence, `failed` or the number that every silent read gave.
     silence: str | None = None
+    #: One READ or `settle`, when this core did not answer: what did.
+    found: Found | None = None
+    #: HOLD, `judge_held` or `judge_end`: the core was reset since DHCSR was read the last time.
+    was_reset: bool = False
 
 
 def read_steps(port: Port) -> tuple[ap.Step, ...]:
@@ -140,8 +149,8 @@ def _hex(value: int | None) -> str:
 
 
 def _silence(found: ap.Answers) -> str | None:
-    """How the port was silent, as far as one session can tell; `None`: it was not. An access that fails leaves an error
-    behind that blocks all later ones, so failures count only when no read at all was good."""
+    """How the port was silent, as far as one session can tell; `None`: it was not. On a port
+    that nobody answers every read fails (recorded), so failures count only when no read at all was good."""
     names = ("idr", "base", "csw-before", "csw", "tar", "cpuid", "dtcmcr", "tar-dhcsr", "dhcsr")
     if found.unreadable or any(line.startswith("WriteDP") for line in found.unconfirmed):
         return None
@@ -168,6 +177,7 @@ def judge_read(port: Port, stdout: str, stderr: str, returncode: int) -> Result:
                       silence=silence)
     wrong = [f"{name} is {_hex(found.value(key))}" for name, key, good in (
         ("IDR", "idr", found.value("idr") == IDR),
+        ("BASE", "base", found.value("base") == BASE),
         ("CSW", "csw", ap.word_access(found.value("csw"))),
         ("TAR", "tar", found.value("tar") == CPUID),
         ("CPUID", "cpuid", found.value("cpuid") == M55_CPUID),
@@ -179,12 +189,30 @@ def judge_read(port: Port, stdout: str, stderr: str, returncode: int) -> Result:
     ) if not good]
     wrong += [f"`{line}` was not confirmed" for line in found.unconfirmed]
     if wrong:
-        return Result(State.NOT_PROVEN, "; ".join(wrong), dpidr=dpidr)
+        instead = _instead(port, found)
+        if instead is Found.OTHER_SIZE:
+            size = size_kb(dtcmcr)
+            wrong.append(f"so its DTCM has {'no known size' if size is None else f'{size} KB'}, but the SDK metadata "
+                         f"of the module (without it: a measured E8) says {port.dtcm_kb:g} KB")
+        return Result(State.NOT_PROVEN, "; ".join(wrong), dpidr=dpidr, found=instead)
     return Result(State.PROVEN, dhcsr=word, dpidr=dpidr)
 
 
-#: The sessions that must agree before "nothing answers" counts: one failed access looks the same.
-LOOKS = 3
+def _instead(port: Port, found: ap.Answers) -> Found:
+    """What answered when it was not proven to be this core."""
+    data = ("cpuid", "dtcmcr", "dhcsr")
+    if (found.value("idr") == IDR and ap.word_access(found.value("csw")) and found.value("tar") == CPUID
+            and not found.unreadable and data[0] in found.failed
+            and all(found.value(name) is None for name in data)):
+        return Found.NO_DATA
+    if found.unconfirmed or not ap.powered(found.value("power-after")):
+        return Found.UNCLEAR
+    asked = (("idr", found.value("idr") == IDR), ("cpuid", found.value("cpuid") == M55_CPUID),
+             ("dtcmcr", size_kb(found.value("dtcmcr") or 0) == port.dtcm_kb))
+    wrong = [name for name, good in asked if not good]
+    if not wrong or any(found.value(name) is None or found.silent(name) for name in wrong):
+        return Found.UNCLEAR
+    return Found.OTHER_SIZE if wrong == ["dtcmcr"] else Found.ANOTHER
 
 
 def settle(looks: Sequence[Result]) -> Result | None:
@@ -196,23 +224,42 @@ def settle(looks: Sequence[Result]) -> Result | None:
         return None
     if (all(look.state is State.SILENT_ONCE for look in looks)
             and len({(look.dpidr, look.silence) for look in looks}) == 1):
-        return replace(last, state=State.NO_ANSWER)
+        return replace(last, state=State.NO_ANSWER, found=Found.SILENT)
     why = next((look.reason for look in reversed(looks) if look.state is State.NOT_PROVEN), None)
-    return Result(State.NOT_PROVEN, why or "the looks at the port do not agree", dpidr=last.dpidr)
+    same = last.found if len({(look.dpidr, look.reason, look.found) for look in looks}) == 1 else None
+    return Result(State.NOT_PROVEN, why or "the looks at the port do not agree", dpidr=last.dpidr,
+                  found=same or Found.UNCLEAR)
 
 
 def judge_held(port: Port, stdout: str, stderr: str, returncode: int) -> Result:
     """The first READ after HOLD, or after the write: is this core still held? Everything but `HELD` stops
     a write, also a port that does not answer."""
+    look = judge_end(port, stdout, stderr, returncode)
+    return replace(look, state=State.NOT_PROVEN, reason=WAS_RESET) if look.was_reset else look
+
+
+def judge_end(port: Port, stdout: str, stderr: str, returncode: int) -> Result:
+    """The READ after the reset at the end, and after the RELEASE that can follow: `FREE`, `HELD` or
+    `NOT_PROVEN`. Unlike in `judge_held`, a reset since the last look is no fault here: `was_reset` tells it,
+    and only the first READ after the reset can (`other_core_board`)."""
     look = judge_read(port, stdout, stderr, returncode)
     if look.state is not State.PROVEN:
         return replace(look, state=State.NOT_PROVEN)
-    if look.dhcsr & dhcsr.S_RESET_ST:
-        return replace(look, state=State.NOT_PROVEN, reason="the core was reset")
+    look = replace(look, was_reset=bool(look.dhcsr & RESET_MARK))
     if dhcsr.proves_halt(look.dhcsr):
         return replace(look, state=State.HELD)
     free = not look.dhcsr & (dhcsr.C_HALT | dhcsr.S_HALT)
     return replace(look, state=State.FREE if free else State.NOT_PROVEN, reason=f"DHCSR is {_hex(look.dhcsr)}")
+
+
+def settle_end(looks: Sequence[Result]) -> Result | None:
+    """The READs after the reset when no program is expected on the core, each one a session of its own and
+    judged by `judge_end`. Silence counts when three of them agree: `NO_ANSWER`. `None`: look again. After a
+    first look, a missing mark of a reset proves nothing: that look can have cleared it."""
+    last = looks[-1]
+    if last.silence is None:
+        return last if len(looks) == 1 or last.was_reset else replace(last, state=State.NOT_PROVEN)
+    return settle([replace(look, state=State.SILENT_ONCE) for look in looks])
 
 
 def _written(steps: Sequence[ap.Step], stdout: str, stderr: str, returncode: int,
@@ -244,10 +291,10 @@ def judge_hold(port: Port, stdout: str, stderr: str, returncode: int) -> Result:
     found, problem = _written(hold_steps(port), stdout, stderr, returncode)
     after = [found.value(name) for name in ("at-once", "dhcsr")]
     if problem is None and any(word & dhcsr.S_RESET_ST for word in after):
-        problem = "the core was reset"
+        problem = WAS_RESET
     if problem is None and not all(dhcsr.proves_halt(word) for word in after):
         problem = " and ".join(f"DHCSR is {_hex(word)}" for word in dict.fromkeys(after))
-    return _result(found, State.HALT_TAKEN, problem)
+    return replace(_result(found, State.HALT_TAKEN, problem), was_reset=problem == WAS_RESET)
 
 
 def judge_release(port: Port, stdout: str, stderr: str, returncode: int) -> Result:

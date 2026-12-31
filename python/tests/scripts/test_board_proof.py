@@ -347,7 +347,7 @@ def _row(stage, number, kind=None, **more):
     return {"stage": stage, "number": number, "kind": kind or stage, "result": "ok", "reason": "",
             "retries": 0, "jlink": ["V10.16"], "firmware": ["J-Link V13 on bench-host 000600000042"],
             "board": {"chip": "0x4C013477", "usbPath": "3-4.2", "sameSerial": True},
-            "output": "/srv/jane-private/out", **more}
+            "output": "/srv/jane-private/out", "otherCoreTested": True if stage == "flash" else None, **more}
 
 
 def _results(tmp_path, change=None, **fields):

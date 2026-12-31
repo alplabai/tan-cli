@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tan.commands import flash_cmd, flash_raw, flash_west, jlink_lease, jlink_notes
+from tan.commands import flash_cmd, flash_raw, flash_west, jlink_lease, jlink_notes, other_core_notes
 from tan.commands import jlink_detached as jd
 from tan.commands import jlink_proc_tree as pt
 from tan.core import jlink_lease_messages as lease_messages
@@ -208,6 +208,21 @@ def test_west_holds_the_probe_and_leaves_nothing(west):
     (entry,) = json.loads(west.said().splitlines()[-1])["data"]["entries"]
     assert entry["west"]["session"]["end"] == "ended"
     assert west.sessions == [] and west.notes() == []
+
+
+@posix
+def test_a_west_that_starts_does_not_advise_a_restart(west, monkeypatch):
+    """The core that an earlier tan halted. The text is on the screen while the J-Link of `west` writes."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(west.state))
+    other_core_notes.halted(("000999000001", "3-4.3"), "m55_hp")  # the probe of `flash_tan.py`
+    west.start().half()
+    said = west.said()
+    west.go()
+    _ends(west, 0)
+    west.done()
+    (line,) = [line for line in said.splitlines() if "An earlier tan halted the M55-HP" in line]
+    assert line.endswith(") and did not let it go on, so it may still be halted."), line
+    assert "tan reset" not in said
 
 
 @posix

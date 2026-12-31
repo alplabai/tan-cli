@@ -41,7 +41,7 @@ from board_boot_list_end import EXIT_OPEN, HE, HP, LEAVE, End, NotStarted, manif
 from board_boot_list_judge import (
     CORE_STATES, MEASURED, METHOD, SECTOR, Expect, Memory, area_problem, flash_retries, judge,
     judge_core, judge_dump, judge_reset, linux_in, list_problem, may_have_written, names_in,
-    raw_names, reset_problem, shape_problem, table_of, with_state)
+    other_core_problem, raw_names, shape_problem, table_of, with_state)
 from board_repeat_judge import (
     FAILED, OK, Image, _dict, _rows, hidden_retries, issue_codes, parse_envelope, read_image,
     transcript_paths)
@@ -115,7 +115,7 @@ class Test(End):
         self.writes = {"real": 0, "area": 0}
         self.next: list[str] = []  # the arguments of the next tan
         self.want: Expect | None = None
-        self.own_reset, self.wrong = False, None
+        self.own_reset, self.wrong, self.halted = False, None, False
         self.dumped: tuple[int, int, Path] | None = None  # `None`: the next read is of the core
         self.cores: list[str] = []  # what M55-HE did after each stop of tan
         self.state = "ok"  # of the list that the next flash finds on the board
@@ -149,9 +149,10 @@ class Test(End):
         if kind == "reset":
             return judge_reset(code, envelope)
         found = judge(code, envelope, image, self.want, self.own_reset)
+        self.wrong, self.halted = other_core_problem(
+            envelope, bool(found[2]), self.own_reset, self.halted)
         if self.want:
-            self.wrong = list_problem(envelope, self.want, bool(found[2])) or (
-                reset_problem(envelope) if self.own_reset else None)
+            self.wrong = list_problem(envelope, self.want, bool(found[2])) or self.wrong
         return found
 
     def retries(self, kind: str, envelope: Any, by_wrapper: int) -> int | None:
@@ -162,9 +163,11 @@ class Test(End):
     def _keep_transcripts(self, envelope: Any, stem: Path,
                           since: float) -> tuple[list[str], list[str]]:
         """tan does not say how long a session took. It saves the transcript when a session ends, so
-        no session was longer than the longest time without a new transcript."""
-        ends = [os.stat(p).st_mtime for p in set(transcript_paths(_dict(envelope).get("data")))
-                if os.path.isfile(p)]
+        no session was longer than the longest time without a new transcript. The result does not name
+        those of the other Cortex-M55, but they are in the same folder."""
+        named = {Path(p) for p in transcript_paths(_dict(envelope).get("data")) if os.path.isfile(p)}
+        ends = [p.stat().st_mtime for folder in {p.parent for p in named}
+                for p in folder.glob("*.log")]
         marks = sorted([since, *(t for t in ends if t > since), time.time()])
         self.longest = max(self.longest, *(b - a for a, b in zip(marks, marks[1:])))
         return super()._keep_transcripts(envelope, stem, since)

@@ -67,8 +67,8 @@ E1M-AEN801 if that is your module.
 tan init --template minimal-app --name ram-a --som E1M-AEN803 --sdk-root SDK
 ```
 
-Replace `board.yaml` in each project with this. Keep the last two lines **only in `ram-a` and
-`ram-b`**: they make a program that runs from RAM.
+Replace `board.yaml` **in `ram-a` and `ram-b`** with this. The last two lines make a program that runs
+from RAM.
 
 ```yaml
 som:
@@ -86,10 +86,33 @@ diagnostics:
   link: itcm
 ```
 
-`os: "off"` switches a core off, so tan builds and writes no program for it. Without these lines the
-build also makes alp-sdk's stock program for the M55-HP. Each flash would then write that same data
-again, which proves no write, and the test fails. tan says in each flash that these cores are off
-(`flash.slice-skipped`); that is expected.
+Replace `board.yaml` **in `flash-a` and `flash-b`** with this. It builds the same source for both
+Cortex-M55 cores:
+
+```yaml
+som:
+  sku: E1M-AEN803
+  hw_rev: r2
+cores:
+  m55_he:
+    os: zephyr
+    app: .
+  m55_hp:
+    os: zephyr
+    app: .
+  a32_cluster:
+    os: "off"
+```
+
+**The flash projects need a program for both Cortex-M55 cores.** J-Link halts only one of them for a write,
+and tan must hold the other one (tan-cli#1825). Without a program that core does not answer, tan has nothing
+to hold, and the flash stage ends as "not tested". See
+[The flash stage says "not tested"](#the-flash-stage-says-not-tested).
+
+`os: "off"` switches a core off, so tan builds and writes no program for it. tan says in each flash which
+cores are off (`flash.slice-skipped`); that is expected. Do not leave `m55_hp` out in a flash project: the
+build then makes alp-sdk's stock program for it. Each flash would write that same data again, which proves
+no write, and the test fails.
 
 `hw_rev` is the hardware revision of your module, `r1` or `r2`. It is the last part of Alp Lab's
 board number: `E1M-AEN-2626-R2` is `r2`. We have not checked whether this number is printed on every
@@ -140,9 +163,9 @@ py -3.12 python\scripts\board_repeat_test.py --confirm --write-flash `
 `--confirm` is only for the RAM stage. **The flash stage runs without `--confirm` and without
 `--atoc-unqueryable`,** and tan must not have a question in any of its runs. A run with a question
 stops with `flash.atoc-replacement-unacknowledged`, and the test does not pass. That happens when the
-board starts another program, such as Linux or a program for the other core, also alp-sdk's stock one
-from an earlier flash. Use a board without one.
-To test tan up to 0.9.0-rc4, add `--flash-arg=--confirm --flash-arg=--atoc-unqueryable`.
+board starts another program that the flash projects do not have, such as Linux. Use a board without one.
+With tan up to 0.9.0-rc5 the flash stage of this script always fails, because those versions do not hold the
+other Cortex-M55. Test them with the script of their own version.
 
 `tan flash` must also find alp-sdk. After `tan bootstrap` it does. If it reports
 `flash.sdk-root-not-found`, add `--ram-arg=--sdk-root=SDK --flash-arg=--sdk-root=SDK`.
@@ -151,6 +174,8 @@ To test tan up to 0.9.0-rc4, add `--flash-arg=--confirm --flash-arg=--atoc-unque
 * Without `--write-flash` nothing is written to flash memory. With it, the script first prints
   what it will write and where, and then starts without asking. It refuses to start when the two
   flash projects write different addresses or the same data.
+* `--without-other-core` goes on with the flash stage when tan did not hold the other Cortex-M55. A result with
+  this option never counts for a release, also when every flash held that core.
 * `--stage connections` runs one stage alone. `--connections N`, `--ram N` and `--flash N` change
   the counts. The summary then says "PARTIAL, not a release test".
 * On a bench with several probes, add `--probe-serial`, or on Linux `--probe-usb-path`. tan cannot
@@ -209,10 +234,24 @@ A pass needs all of these:
 * Every RAM run printed the name of its own program.
 * Every flash wrote exactly what tan's preview named, was read back in a new J-Link session after
   the reset, matched the image, and differed from the flash before it. The reset was confirmed.
+* tan held the other Cortex-M55 during each write (`jlink.otherCore`). The list of sessions must show it, too:
+  before each write session the halt, then a good check, and no halt or release after that check. A
+  board without a program for that core also passes when no core answers at its debug port, which tan has to see
+  in three checks. The summary has a line with the number of flashes for each case.
+* On a module whose other Cortex-M55 tan can hold (E1M-AEN801 and E1M-AEN803), tan held it **and let it run
+  again** in every counted flash (`state` is `held`, `released` is `true`). Otherwise the flash stage is "not
+  tested" and the exit code is 2, although the flashes were good. **On other modules the flash stage cannot pass
+  yet:** tan cannot hold that core there (`state` is `not-known`), so the first flash fails.
+* That core was not left halted, with or without a warning. tan must say clearly what became of it: it runs again
+  (`released`), which a check after the reset must show, or no core answers after the reset
+  (`silentAfterReset`) and the boot list starts none (`startedByList` is `false`). `startedByList` is about the
+  list before the flash. So in the first flash, which can replace the list of another program, it may have any value.
 * At most 3 hidden retries in all runs, at most 1 in the RAM stage and none in the flash stage. A
   hidden retry is a J-Link session that did not end well in a run that succeeded, or that tan or a
   wrapper script repeated by itself. A second read-back with the core halted is one too, also when it
-  is right (`haltedRead` in tan's result); the summary also shows these on a line of their own.
+  is right (`haltedRead` in tan's result); the summary also shows these on a line of their own. The
+  `other core check`, `other core halt` and `other core release` sessions that each flash needs are none: a usual
+  flash has three checks and one halt. Each one more is a hidden retry, also when it ended well.
 * The chip ID, the probe's serial number or USB path, the J-Link version and the probe firmware
   stayed the same.
 * The source of tan and of this script stayed the same until the end. Do not switch branches, pull or
@@ -273,6 +312,10 @@ with the transcripts of the failed run, listed in `results.json`.
 | `failed: the program was loaded, but it did not print its name` | The program did not start, or stopped before it printed. |
 | `failed: the program in RAM crashed` | tan found the core in a fault, or the program printed its name and then a Zephyr fatal error. Reset the board and correct the program. |
 | `failed: the reset after the flash was not confirmed` | The image is in the flash memory, but nothing shows that the board started it. |
+| `failed: tan did not hold the other Cortex-M55 during the write` | `flash.other-core-not-held`. A program on that core could have restarted the chip in the middle of the write. See [The other Cortex-M55 during a write](setools.md#the-other-cortex-m55-during-a-write). |
+| `failed: after the flash the other Cortex-M55 may still be halted, or run its old program` | `flash.other-core-left-halted`. The write was good and tan ended with exit code 0, but it did not see that the reset reached that core. The message of tan says what to do. |
+| `failed: the list of sessions does not show that the other Cortex-M55 was held at each write`, or `... runs again` | tan says that it held that core, or let it go on, but its list of J-Link sessions does not fit to that. Do not trust the write. This is a fault of tan. |
+| `failed: tan did not say how it left the other Cortex-M55` | None of the good answers above is there, or two of them, or the core stays halted without a warning. This is a fault of tan. |
 | `failed: J-Link had to reset the board to connect` | `flash.ram-reset-fallback` in the first RAM run can come from a sleeping program that was on the board. Reset the board and start again. `flash.reset-fallback` is the same for the flash stage: J-Link could not connect to the core in one of its sessions. A sleeping program can cause that, so check the program too. |
 | `a flash may still be writing` or `a J-Link may still use the board` | tan ended late or without its result, or could not stop J-Link. The test stops at once. See below. |
 | `failed: the flash was not confirmed by a read-back in a new session` | The data matched only inside the write session, where J-Link can answer from its cache. The new program probably put the chip to sleep. Use another program. |
@@ -301,6 +344,30 @@ programs and wait until no `tan` and no `JLinkExe` (`JLink.exe` on Windows) is l
 the file. If J-Link has not ended after more than an hour, treat the board as half written and flash
 it again by hand. If a connection or RAM run reports a J-Link that may still use the board, wait in
 the same way; there is no file then.
+
+### The flash stage says "not tested"
+
+The flashes were good, but in at least one of them tan did not both hold the other Cortex-M55 and let it run
+again. So nothing shows that tan can do that. The usual cause is a flash project without a program for the
+M55-HP: the first flash then takes that core out of the boot list, and after its reset no core answers there.
+
+The script says it as early as it can, to save flashes:
+
+* Before the first run, when tan's preview names a boot list without both cores. This is only a warning, and the
+  test goes on. For a package that you supply, tan does not name the programs, so there is no warning.
+* After the first flash, which is not counted, or after a counted one. The stage ends there.
+  `--without-other-core` goes on, but its result never counts for a release.
+
+To correct it, build both flash projects for both cores, as in [Create the projects](#create-the-projects).
+To see that both programs are in the list, run this before the test:
+
+```sh
+tan flash flash-a --dry-run --format json
+```
+
+`plan.atoc.entries` of the first entry in `data.entries` must name `m55_he` and `m55_hp`. After a flash,
+`tan probe boot-list --format json` shows the list on the board. Both programs must be there with `start` =
+`boot`.
 
 ## The board boot list test
 
@@ -334,6 +401,13 @@ python python/scripts/board_boot_list_test.py --sdk-root SDK --project flash-a -
 * **When the script says that the old content is not back, leave the board switched on and do not
   reset it.** With a damaged boot list J-Link may not reach it again. The script then writes nothing
   more. The old content is in `before.bin` in the output folder.
+* Almost all flashes of this test have `--no-reset`, so tan leaves the M55-HP halted (`flash.other-core-left-halted`), and
+  the test expects that, with the warning. A flash after it that stops before its write must leave the core halted,
+  too, and say so (`halted-by-earlier-tan`). That answer counts only when the flash before it in this run left the
+  core halted. When tan had halted the core itself in that flash, it must let it go on, or the test fails. The list
+  of sessions must show the halt and the check before each write here, too. Switching the board off and on starts
+  the core again, but tan does not see that: the next tan command can still say that the core is halted. After a
+  good `--compare`, `tan reset` ends that.
 * The next run on this probe starts only after a good `--compare`. Use `--despite-open-run` only
   when you have made sure yourself that the flash memory is right.
 * The script does not read its source again at the end, and a change in `board_boot_list_*.py` does not

@@ -14,8 +14,8 @@ from typing import Any
 
 from board_repeat_judge import (
     FAIL_CODES, FAILED, OK, Image, _address, _count, _dict, _rows, _sha256, board_ids, chip_id,
-    entries_of, file_sha256, hidden_retries, issue_codes, issue_problem, jlink_left_running,
-    second_reads)
+    end_problem, entries_of, file_sha256, held_problem, hidden_retries, issue_codes, issue_problem,
+    jlink_left_running, left_halted, other_core_repeats, second_reads)
 from board_repeat_judge import judge as judge_flash
 from tan.core import dhcsr
 from tan.core import flash_boot_list as core
@@ -33,6 +33,13 @@ METHOD = "alif_mram_jlink"
 STOP_CODE = "flash.atoc-replacement-unacknowledged"
 #: tan wrote and compared everything, but cannot prove that the board was reset after it.
 RESET_UNCONFIRMED = "flash.jlink-reset-unconfirmed"
+#: tan wrote and compared everything, but the M55 that the write does not halt is halted, or may be.
+LEFT_HALTED, NOT_HELD = "flash.other-core-left-halted", "flash.other-core-not-held"
+#: tan found the core halted, for example by the flash before with `--no-reset`. A flash that writes nothing must
+#: leave it so.
+FOUND_HALTED = ("halted-before-tan", "halted-by-earlier-tan")
+#: The reasons for `LEFT_HALTED` that are right without a reset. The other one: tan had no reset to send.
+STAYS_HALTED = ("no-reset", *FOUND_HALTED)
 #: A reason for a repeat that is right when the list is not good: tan must read such a list twice.
 SECOND_READ = core.NO_GOOD_LIST
 #: M55-HE after tan has stopped. No recording shows that J-Link's `exit` lets it run again.
@@ -150,10 +157,52 @@ def _word(value: Any) -> str:
 
 
 def reset_problem(envelope: Any) -> str | None:
-    """The fault of a flash whose own reset tan could not confirm. The bytes can still be proven."""
+    """The fault of a flash whose own reset tan could not confirm, or did not see at the other Cortex-M55. The
+    bytes can still be proven."""
     unsure = RESET_UNCONFIRMED in issue_codes(envelope) or any(
         _dict(e.get("jlink")).get("reset") == "unconfirmed" for e in entries_of(envelope) or [])
-    return FAIL_CODES[RESET_UNCONFIRMED] if unsure else None
+    if unsure:
+        return FAIL_CODES[RESET_UNCONFIRMED]
+    if LEFT_HALTED in issue_codes(envelope) or left_halted(envelope):
+        return FAIL_CODES[LEFT_HALTED]
+    # Only a flash of both programs has tan's own reset, so its boot list starts one on each core.
+    silent = any(_dict(_dict(e.get("jlink")).get("otherCore")).get("silentAfterReset") is True
+                 for e in entries_of(envelope) or [])
+    return "the other Cortex-M55 did not answer after the reset, but the list starts a program on it" if (
+        silent) else None
+
+
+def stop_problem(envelope: Any, halted: bool) -> str | None:
+    """The fault of a flash that stopped before its write, and did not let the other Cortex-M55 go on that it
+    had halted itself. `halted`: see `other_core_problem`."""
+    left = left_halted(envelope)
+    if any(why not in FOUND_HALTED for why in left):
+        return "the other Cortex-M55 may still be halted after tan had stopped"
+    return ("tan says that an earlier tan had halted the other Cortex-M55, but the flash before had not"
+            if "halted-by-earlier-tan" in left and not halted else None)
+
+
+def other_core_problem(envelope: Any, wrote: bool, resets: bool, halted: bool) -> tuple[str | None, bool]:
+    """The fault of how a flash left the other Cortex-M55, and whether it left it halted. `halted`: the flash
+    before it in this run did."""
+    problem = reset_problem(envelope) if resets else None
+    if not wrote:
+        problem = stop_problem(envelope, halted)
+    return problem or end_problem(envelope, wrote), bool(left_halted(envelope))
+
+
+def _expected(envelope: Any, resets: bool) -> set[str]:
+    """The warnings about the other Cortex-M55 that are right here. After a flash without a reset it stays
+    halted. After one with a reset `reset_problem` judges it. And where the list on the board is not good, tan
+    cannot know whether it starts a program on a core that does not answer."""
+    blocks = [_dict(e.get("jlink")) for e in entries_of(envelope) or [] if e.get("status") != "skipped"]
+    out = set()
+    if resets or all(why in STAYS_HALTED for why in left_halted(envelope)):
+        out.add(LEFT_HALTED)
+    if (not any(held_problem(b, (False, None)) for b in blocks)
+            and any(_dict(b.get("otherCore")).get("state") == "not-held" for b in blocks)):
+        out.add(NOT_HELD)
+    return out
 
 
 def may_have_written(envelope: Any) -> bool:
@@ -173,9 +222,9 @@ def judge(code: int, envelope: Any, image: Image, want: Expect | None,
     before the write? Not good means that nobody knows what the board holds. A stop or a write that
     was not `want`ed is good here, as the memory is known: `list_problem` finds that fault. So is a
     good write after which tan's own reset was not confirmed: see `reset_problem`."""
-    if resets and reset_problem(envelope) and _rows(envelope.get("issues")) is not None:
-        envelope = {**envelope, "issues": [
-            i for i in envelope["issues"] if i.get("code") != RESET_UNCONFIRMED]}
+    if _rows(_dict(envelope).get("issues")) is not None:
+        right = _expected(envelope, resets) | ({RESET_UNCONFIRMED} if resets else set())
+        envelope = {**envelope, "issues": [i for i in envelope["issues"] if i.get("code") not in right]}
     entries = entries_of(envelope) or []
     blocks = [_dict(e.get("jlink")) for e in entries if e.get("status") != "skipped"]
     if want is not None and STOP_CODE in issue_codes(envelope, "error"):
@@ -188,7 +237,8 @@ def judge(code: int, envelope: Any, image: Image, want: Expect | None,
             return FAILED, "tan stopped, but not before the write", {}
         return OK, "", {}
     found = judge_flash("flash", code, envelope, image, {}, "",
-                        ("pin-reset", "booted", "unconfirmed") if resets else ("not-sent",))
+                        ("pin-reset", "booted", "unconfirmed") if resets else ("not-sent",),
+                        (False, None), may_stay=True)
     if found[0] == OK and any(
             chip_id(_dict(b.get("idCheck")).get("dpidr")) is None for b in blocks):
         return FAILED, "tan did not check the chip ID before the write", found[2]
@@ -266,7 +316,7 @@ def flash_retries(envelope: Any, state: str, by_wrapper: int = 0) -> int | None:
     connection = _dict(_dict(_dict(envelope).get("data")).get("connection"))
     wrote = any(r.get("kind") == "mram-write" for r in _rows(connection.get("attempts")) or [])
     count = hidden_retries("flash" if wrote else "stopped flash", envelope, by_wrapper, again)
-    if count is None or count - (second_reads(envelope) or 0) < named:
+    if count is None or count - (second_reads(envelope) or 0) - (other_core_repeats(envelope) or 0) < named:
         return None
     return count + again - (again > 0 and state != "ok")
 

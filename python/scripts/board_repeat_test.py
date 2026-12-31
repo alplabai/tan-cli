@@ -42,10 +42,11 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPOSITORY / "python")
 from board_repeat_judge import (  # noqa: E402
     FAILED, OK, WRAPPER_STARTS, Image, RamImage, _dict, _match, _rows, board_ids, elf_sections,
     ended_properly, file_sha256, hidden_retries, issue_codes, jlink_facts, jlink_is_native,
-    jlink_left_running, judge, parse_envelope, read_image, read_ram_image, second_reads,
-    session_transcripts, transcript_paths, without_serials, wrapper_repeats)
+    jlink_left_running, judge, lists_both_cores, other_core_states, other_core_tested, parse_envelope,
+    read_image, read_ram_image, second_reads, session_transcripts, transcript_paths, without_serials,
+    wrapper_repeats)
 from tan.core.jlink_session import Kind, command_limit_s, time_limit_s  # noqa: E402
-from tan.core.ram_run import apertures_for  # noqa: E402
+from tan.core.ram_run import PROVEN_PORTS, apertures_for  # noqa: E402
 from tan.core.size import resolve_variant, sram_banks  # noqa: E402
 
 if os.name == "nt":
@@ -87,6 +88,10 @@ FLASH_GRACE_S = 3600.0
 #: A connections or RAM stage ends after this many failures.
 MAX_FAILURES = 10
 CONFIRM = "--confirm"
+#: Goes on when the flash stage tests nothing about the other Cortex-M55. Such a result is never a release test.
+ANYWAY = "--without-other-core"
+TWO_CORES = ("use two flash projects whose boot list starts both Cortex-M55 cores (see "
+             "docs/board-repeat-test.md)")
 #: The most hidden retries allowed, in the whole test and in single stages.
 MAX_RETRIES = 3
 MAX_STAGE_RETRIES = {"ram": 1, "flash": 0}
@@ -403,15 +408,28 @@ def not_for_release(source: str) -> str:
             "  Press Ctrl-C now to stop and correct this. For a test only, let it go on.")
 
 
-# ── what a RAM program may use ──────────────────────────────────────────────
+# ── what alp-sdk says about the chip ────────────────────────────────────────
+
+
+def chip_of(sdk_root: Any, sku: str | None) -> dict[str, str]:
+    preset = Path(sdk_root, "metadata", "e1m_modules", f"{sku}.yaml").read_text(encoding="utf-8")
+    return dict(re.findall(r"^(silicon|silicon_variant):[ \t]*([\w:.\-]+)", preset, re.M))
+
+
+def can_hold_other_core(sdk_root: Any, sku: str | None) -> bool:
+    """Whether tan can hold a second Cortex-M55 of this module (tan-cli#1825). Also when that is not known: then
+    tan must show it."""
+    try:
+        return chip_of(sdk_root, sku)["silicon"].lower() in PROVEN_PORTS  # as `size_measured` in tan
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
 
 
 def own_memory(sdk_root: Any, sku: str | None, core: str) -> list[tuple[int, int]]:
     """`(address, bytes)` of the core's own ITCM and DTCM. The sizes are those that `tan flash
     --ram` uses: alp-sdk's data about the chip, read with tan's own functions."""
     try:
-        preset = Path(sdk_root, "metadata", "e1m_modules", f"{sku}.yaml").read_text(encoding="utf-8")
-        chip = dict(re.findall(r"^(silicon|silicon_variant):[ \t]*([\w:.\-]+)", preset, re.M))
+        chip = chip_of(sdk_root, sku)
         vendor, family, part = chip["silicon"].split(":")
         path = Path(sdk_root, "metadata", "socs", vendor, family, f"{part}.json")
         variants = _rows(_dict(json.loads(path.read_text(encoding="utf-8"))).get("variants")) or []
@@ -480,7 +498,19 @@ class Report:
 
 
 def full_release_test(report: Report) -> bool:
-    return all(report.planned.get(s, 0) >= n for s, n in RELEASE_RUNS.items())
+    return ANYWAY not in report.test_options and all(
+        report.planned.get(s, 0) >= n for s, n in RELEASE_RUNS.items())
+
+
+def not_tested(report: Report) -> str:
+    """Why the good flashes do not show that tan can hold the other Cortex-M55. Empty: they do, the module has
+    none that tan can hold, or the record is older than this rule. The first flash, which is not counted, says it
+    when no other one followed."""
+    runs = [r for r in report.of("flash") or report.of("warm-up") if r["result"] == OK]
+    missed = sum(r.get("otherCoreTested") is False for r in runs)
+    return "" if not missed else (
+        f"flash: not tested, because in {missed} of {len(runs)} flashes tan did not both hold the other Cortex-M55 "
+        f"and let it run again: {TWO_CORES}")
 
 
 def probe_known(report: Report) -> list[str]:
@@ -519,6 +549,8 @@ def verdict(report: Report) -> tuple[int, list[str]]:
             missing.append(f"the {name} is not known in {unknown} of {len(counted)} runs")
     if counted and not probe_known(report):
         missing.append("the probe is not known in every run")
+    if text := not_tested(report):
+        missing.append(text)
     for stage, planned in report.planned.items():
         if len(report.of(stage)) < planned:
             missing.append(f"{stage}: only {len(report.of(stage))} of {planned} runs were done")
@@ -599,6 +631,12 @@ def _retries_text(runs: list[dict[str, Any]], key: str = "retries") -> str:
     return str(known) if not blind else f"at least {known} (not known in {blind} runs)"
 
 
+def _other_core_text(runs: list[dict[str, Any]]) -> str:
+    """What tan did with the Cortex-M55 that J-Link does not halt for the write (tan-cli#1825)."""
+    counts = Counter(name for run in runs for name in run["otherCore"])
+    return ", ".join(f"{name}: {n}" for name, n in sorted(counts.items())) or "-"
+
+
 def _given_text(report: Report, given: list[str]) -> str:
     """What the options mean for the result. `--confirm` picks no board: it only allows the RAM runs."""
     if given != [f"`{CONFIRM}`"]:
@@ -641,6 +679,7 @@ def summary(report: Report) -> str:
         f"| Extra options and settings | {', '.join(given) or 'none'} |",
         f"| Changed limits | {', '.join(report.changed_limits) or 'none'} |",
         f"| Warnings from tan | {_warnings_text(report)} |",
+        f"| The other Cortex-M55 during a flash | {_other_core_text(flashes)} |",
         f"| Flashes read back a second time (hidden retries) | {_retries_text(flashes, 'secondReads')} |",
         "", "| Stage | Runs | Failures | Hidden retries | Median | Slowest |",
         "|---|---|---|---|---|---|",
@@ -659,6 +698,7 @@ def summary(report: Report) -> str:
         lines.append(
             f"| {name} | {len(runs)} of {planned}"
             + (f", the release test needs {RELEASE_RUNS[name]}" if short else "")
+            + (", not tested" if name == "flash" and not_tested(report) else "")
             + f" | {sum(1 for r in runs if r['result'] != OK)} | {_retries_text(runs)} | {timing} |")
     if reasons:
         lines += ["", "Why it is not a pass:", "", *(f"- {r}" for r in reasons)]
@@ -692,6 +732,8 @@ class Test:
         self.held: dict[int, str] = {}  # address -> what the last flash left there
         self.board: dict[str, str | None] = {}  # the first known chip ID and USB path
         self.serial: str | None = None  # the first known probe; never printed or saved
+        self.needs_core = False  # each flash must hold the other Cortex-M55 and let it run again
+        self.both_listed: bool | None = None  # the previews name programs for both cores
         self.source: str | None = None  # `tan_source` before the first run
         self.hands_off = False  # a J-Link may still be at work on the board: start nothing more
         self.started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -737,6 +779,7 @@ class Test:
         self.report.test_options = [
             *["--tan"] * (args.tan != "tan"),
             *["--stage"] * any(a.split("=")[0] == "--stage" for a in args.given),
+            *[ANYWAY] * args.without_other_core,
             *(f"--{stage}" for stage, runs in planned.items() if runs != RELEASE_RUNS[stage])]
 
     # -- what board_boot_list_test.py decides in another way --
@@ -880,6 +923,8 @@ class Test:
             "issueCodes": issue_codes(envelope), "errorCodes": issue_codes(envelope, "error"),
             "warningCodes": issue_codes(envelope, "warning"),
             "retries": None if by_wrapper is None else self.retries(kind, envelope, by_wrapper),
+            "otherCore": other_core_states(envelope),
+            "otherCoreTested": other_core_tested(envelope) if writes and self.needs_core else None,
             "native": native, "wrapperRepeats": by_wrapper, "secondReads": second_reads(envelope),
             "board": board, "held": {f"0x{a:08X}": h for a, h in held.items()},
             "transcripts": copies, "jlink": sorted(versions), "firmware": sorted(firmware),
@@ -1024,6 +1069,7 @@ class Test:
 
     def _preview(self) -> None:
         """Print what each flash will write."""
+        listed = []
         for index, project in enumerate(self.args.flash_project):
             envelope, out = self._dry_run("flash", index, project)
             image = read_image(project, envelope)
@@ -1032,6 +1078,9 @@ class Test:
                                 f"of flash cannot be read back ({public_codes(issue_codes(envelope))})",
                                 f"see {out}")
             self.images["flash"].append(image)
+            listed.append(lists_both_cores(envelope))
+            self.needs_core |= can_hold_other_core(_dict(envelope.get("sdk")).get("root"), self.report.som)
+        self.both_listed = False if False in listed else None if None in listed else True
         first, second = self.images["flash"]
         if first.sizes.keys() != second.sizes.keys() or first.statuses != second.statuses:
             raise CannotRun("the two flash projects do not write the same addresses")
@@ -1045,6 +1094,10 @@ class Test:
             for row in image.rows:
                 say(f"  {row.get('name')}: {row['size']} bytes at {row['address']}, from {row.get('path')}")
         say("  tan can replace the board's boot list too. The old content is not saved.")
+        if self.needs_core and self.both_listed is False and not self.args.without_other_core:
+            say("THE FLASH STAGE WILL END AS \"NOT TESTED\", so this test cannot pass.\n  The boot list of a flash "
+                f"project does not start both Cortex-M55 cores: {TWO_CORES}.\n"
+                "  Press Ctrl-C now to stop and correct this. For a test only, let it go on.")
 
     def check(self, when: str) -> None:
         """One connection before or after the test."""
@@ -1063,6 +1116,14 @@ class Test:
                 raise CannotRun(f"tan needs an option for this bench: {NEEDS_OPTION[code]} (`{code}`)")
         raise CannotRun("tan refused to start: check the probe, the J-Link software and the projects "
                         f"({public_codes(run['issueCodes'])})", f"see {run['output']}")
+
+    def _tests_nothing(self, run: dict[str, Any]) -> bool:
+        """Whether more flashes are of no use after this good one, because the other Cortex-M55 has no program
+        that tan could hold. Before the first flash the board can have been without one, and that flash has now
+        put it there. When the previews do not say it, the next flash does."""
+        if run["otherCoreTested"] is not False or self.args.without_other_core:
+            return False
+        return run["stage"] != "warm-up" or "held" in run["otherCore"] or self.both_listed is False
 
     def stage(self, stage: str) -> None:
         planned, failures = self.report.planned[stage], 0
@@ -1094,6 +1155,9 @@ class Test:
                     return
             elif number % 10 == 0 or stage == "flash" or number == planned:
                 say(f"{name} {number}/{planned}: ok, {run['seconds']:.1f} s, failures: {failures}")
+            if self._tests_nothing(run):
+                say(f"The flash stage ends here. {not_tested(self.report)}")
+                return
 
     def _go(self) -> None:
         try:
@@ -1237,6 +1301,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--probe-serial", help="passed to tan, for a bench with several probes")
     p.add_argument("--confirm", action="store_true",
                    help="passed to `tan flash --ram`, which needs it; the flash stage runs without it")
+    p.add_argument(ANYWAY, action="store_true",
+                   help="go on with the flash stage when tan did not hold the other Cortex-M55; the result then "
+                        "never counts for a release")
     p.add_argument("--output", metavar="DIR",
                    help="new folder for the results (default: board-repeat-test-<time>)")
     return p

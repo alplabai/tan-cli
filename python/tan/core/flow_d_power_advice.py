@@ -10,7 +10,7 @@ from dataclasses import replace
 from typing import Any
 
 from tan.core import flow_d_messages as messages
-from tan.core import watchdog
+from tan.core import other_core_messages, watchdog
 from tan.core.flow_d_running import OR_POWER_CYCLE
 from tan.envelope import Issue
 
@@ -55,7 +55,10 @@ def _incomplete(entry: Mapping[str, Any]) -> bool:
 
 
 def _without_reset(text: str) -> str:
-    """Also without the restart that an entry advises which wrote nothing itself."""
+    """Also without the restart that an entry advises which wrote nothing itself, or because of the other
+    Cortex-M55 (tan-cli#1825)."""
+    for advice in (other_core_messages.RESET, other_core_messages.NO_DEBUGGER):
+        text = text.replace(f" {advice}", "")
     return without_advice(text).replace(watchdog.LEFT_OFF, watchdog.LEFT_OFF_ONLY).replace(
         watchdog.SWITCH_OFF, "Run the same command again.")
 

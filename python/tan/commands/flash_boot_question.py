@@ -103,6 +103,7 @@ class BootQuestion:
         said, why = None, ""
         boot.note_answer(what, None, None)
         if given.terminal:
+            self._guard.other.let_go()  # `read_old` halts it again
             said = given.ask(
                 f"{self._guard.entry_id}: {words.ask(what, boot.decision, left_out, seconds)} ")
             boot.note_answer(

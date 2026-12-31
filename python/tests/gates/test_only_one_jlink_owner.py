@@ -40,6 +40,9 @@ REPEATS = {
 #: The functions that repeat a session with `jlink_runner.tried`.
 TRIED = {(READS, "repeated"), (GUARD, "_try_to_halt"), (GUARD, "check_halt"), (RAM_HALT, "halt_core"),
          (LISTING, "check"),
+         ("tan/commands/flash_other_core.py", "OtherCore._hold"),
+         ("tan/commands/flash_other_core.py", "OtherCore._look"),
+         ("tan/commands/flash_other_core.py", "OtherCore._after_reset"),
          ("tan/commands/flash_halted_read.py", "_read_halted"),
          ("tan/commands/flash_ram_sessions.py", "RamSessions.read_halted"),
          ("tan/commands/probe_dump.py", "_halt_and_read"), ("tan/commands/probe_dump.py", "_read_state")}

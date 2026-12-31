@@ -21,6 +21,7 @@ from tan.core.core_proof import NAMES, of_device, other_core_warning
 from tan.core.flash_plan import FlashPlan, FlashPlanError
 from tan.core.flow_d_halt import RESET_NOT_PLANNED, RESET_NOT_SENT, Verdict
 from tan.core.flow_d_report import SECTOR_BYTES, VERIFICATION_READBACK
+from tan.core.other_core_plan import is_held
 from tan.core.ram_run import SUPPORTED_CORE, RamImage
 from tan.core.sector_pad import Region, whole_sectors
 from tan.envelope import Issue
@@ -181,7 +182,7 @@ def notes(entry: Any) -> list[Issue]:
     out, written = _stays_off(entry, jlink), (jlink.get("haltBeforeWrite") or {}).get("written")
     if said := other_core_warning((jlink.get("haltCheck") or {}).get("coreProof"), written):
         out.append(Issue("flash.other-core-halted", "warning", f"{entry.id}: {said}"))
-    if (names := jlink.get("runsFromTheWrite")) and written != "nothing":
+    if (names := jlink.get("runsFromTheWrite")) and written != "nothing" and not is_held(jlink):
         one = len(names) == 1
         out.append(Issue(
             "flash.hp-runs-from-write", "warning",

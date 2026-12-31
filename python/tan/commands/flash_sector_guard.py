@@ -35,7 +35,7 @@ from typing import Any
 
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_detached, flash_listing, flash_stopped, flash_watchdog
-from tan.commands import jlink_lease, jlink_notes
+from tan.commands import flash_other_core, jlink_lease, jlink_notes, other_core_notes
 from tan.commands import flash_old_records as old_records
 from tan.commands import flash_read_session as read_session
 from tan.commands import flash_write_guard as write_guard
@@ -44,6 +44,7 @@ from tan.commands.flash_halted_read import MISMATCH, read_board, session_facts
 from tan.commands.flash_old_records import (
     DAMAGED, MISSING, PROBE_BUSY, STILL_RUNNING, OldRecords, Refused, is_wrapper,
 )
+from tan.commands.flash_other_core import OtherCore
 from tan.commands.flash_placement import OUTSIDE_MRAM, mram_window
 from tan.commands.flash_ram import silicon_for
 from tan.commands.flash_ram_halt import without_restart
@@ -130,8 +131,15 @@ def open_guard(
             probe.fresh = True
             if old_records.probe_key(*jlink_notes.probe_names(probe)) != guard.old.ours:
                 guard.take_probe()  # only the list told its serial number
-    except backup.StoreError as err:
+    except (backup.StoreError, Refused) as err:
+        # Only with the lock: else another tan can work now, and the note can be its own.
+        if guard.old is not None and getattr(err, "code", None) != PROBE_BUSY:
+            other_core_notes.say(jlink_notes.probe_names(probe), refused=True)
+        if isinstance(err, Refused):
+            raise
         raise Refused(STORE_UNUSABLE, messages.store_unusable(str(err))) from err
+    other_core_notes.say(jlink_notes.probe_names(probe), flash=True)
+    stack.push(guard.other.finish)  # behind the lock, so that it runs before the lock is free
     return guard
 
 
@@ -142,6 +150,7 @@ class SectorGuard:
     ) -> None:
         self.ctx, self.entry_id, self.probe, self.jlink_exe = ctx, entry_id, probe, jlink_exe
         self.report, self.stack = report, stack
+        self.other = OtherCore(self)
         self.serial: str | None = None
         self.usb_path: str | None = None
         self._locks = contextlib.ExitStack()
@@ -253,6 +262,7 @@ class SectorGuard:
         if inline is not None:
             self.stack.callback(self._remove, inline.tmp)
             padded = replace(padded, jlink_script=inline.script)
+        self.other.check(self.boot_list.table)
         self._save(images, filled)
         return padded, inline
 
@@ -263,6 +273,7 @@ class SectorGuard:
         """The halt check, which reads the partly covered sectors into `files`. `known`: the same
         data from the check before. It counts when now only the halt fails: the write session
         halts the core itself and compares the data before it writes."""
+        self.other.hold(plan)
         refusal = write_guard.check_halt(
             plan, self.ctx, self.probe, self.jlink_exe, self.entry_id, self.report,
             messages.FLOW_D, files, extra, was_good=known is not None)
@@ -313,6 +324,8 @@ class SectorGuard:
         self.old.show()  # the ID of the chip is known now
         try:
             self._save(images, {})
+        except Refused:  # it has its own code: a J-Link still runs
+            raise
         except (backup.StoreError, FlashPlanError) as err:
             raise Refused(STORE_UNUSABLE, messages.store_unusable(str(err))) from err
 
@@ -629,6 +642,7 @@ class SectorGuard:
     def settle(self, wrote: bool = False) -> None:
         """Clear the mark when every session has ended, and close the record when the board is
         known to be good. `wrote`: J-Link reported a good write and nothing speaks against it."""
+        self.other.good = wrote
         if self.record is None:
             return
         with self._record_errors():
@@ -686,6 +700,8 @@ def refusal_issue(code: str | None, message: str) -> Issue | None:
         return Issue("flash.old-data-changed", "error", message)
     if code == OUTSIDE_MRAM:
         return Issue("flash.write-outside-mram", "error", message)
+    if code == flash_other_core.NOT_STOPPED:
+        return Issue("flash.other-core-not-stopped", "error", message)
     return None
 
 
@@ -695,7 +711,8 @@ def text_notes(entry: Any) -> list[str]:
     jlink = entry.extra.get("jlink", {})
     kept = jlink.get("keptFolders")
     return [*old_records.note(jlink), *([messages.files_kept(kept)] if kept else []),
-            *boot_list.text_line(entry.id, entry.extra.get("bootList"))]
+            *boot_list.text_line(entry.id, entry.extra.get("bootList")),
+            *flash_other_core.text_line(jlink)]
 
 
 def _retried(rows: Sequence[dict[str, Any]]) -> str:
@@ -741,7 +758,7 @@ def notes(entry: Any, before: list[Issue]) -> list[Issue]:
             "flash.sector-size-unmeasured", "warning", messages.sector_size_unmeasured()))
     if jlink.get("mramWindowKnown") is False and all(i.code != NO_WINDOW for i in before):
         out.append(Issue("flash.mram-window-unknown", "warning", messages.mram_window_unknown()))
-    out += flash_watchdog.notes(entry)
+    out += [*flash_watchdog.notes(entry), *flash_other_core.notes(entry)]
     version = (jlink.get("haltCheck") or {}).get("ignoresFailedHalt")
     if version and all(i.code != IGNORES_HALT for i in before):
         out.append(Issue(

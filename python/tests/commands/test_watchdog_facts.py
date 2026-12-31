@@ -408,6 +408,7 @@ def test_ctrl_c_says_that_it_is_off_only_when_a_gate_has_proven_it(monkeypatch, 
     monkeypatch.setattr(flash_stopped, "_watchdog_off", False)
     monkeypatch.setattr(flash_stopped, "_off_is_proven", False)
     monkeypatch.setattr(flash_stopped, "_write", Write(State.NOTHING))
+    monkeypatch.setattr(flash_stopped, "_other_core", None)  # `run` does this; an earlier test may leave it set
     assert "watchdog" not in flash_stopped._note()
     flash_stopped.watchdog(is_off, False, bool(found.gates))
     assert flash_stopped._note().endswith(off)

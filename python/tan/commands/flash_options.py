@@ -28,8 +28,9 @@ NO_RESET: Any = typer.Option(
     "(with --readback) read-back, so the new image is not started by tan and a console can be "
     "attached first. HONEST LIMIT: J-Link's `exit` has been seen to resume the core on its own "
     "(bench), and the board is not held in reset: the new program may already run, or a mix of "
-    "the old and the new one, until you switch the board's power off and on. The envelope "
-    "says `jlink.reset: not-sent`. Not valid with --ram or --raw.",
+    "the old and the new one, until you switch the board's power off and on. On an Ensemble E8 the "
+    "OTHER Cortex-M55 is halted and stays halted: restart the board with `tan reset`, or switch "
+    "its power off and on. The envelope says `jlink.reset: not-sent`. Not valid with --ram or --raw.",
 )
 READBACK: Any = typer.Option(
     False,

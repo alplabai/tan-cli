@@ -74,6 +74,10 @@ def judge(
     return Judged(found, js.cause_of(found, identity), identity, ended)
 
 
+#: J-Link was stopped or crashed.
+_CUT = js._CRASHES | js._HANGS | {js.Outcome.TIMED_OUT, js.Outcome.JLINK_NOT_STOPPED}
+
+
 @dataclass
 class Sessions:
     attempts: list[js.Attempt] = field(default_factory=list)
@@ -96,6 +100,8 @@ class Sessions:
     #: the one in the list before the last write session
     listed_probe: tuple[str, str | None, bool | None] | None = None
     wrote_probe: tuple[str, str | None, bool | None] | None = None
+    #: `other_core_plan.probe_core` of the last write
+    probe_core: str = ""
     #: an earlier entry wrote, and tan did not compare that with the chip
     earlier_unproven: bool = False
     #: the report of the entry that runs now
@@ -107,6 +113,18 @@ class Sessions:
     #: `(row, counts)` of the sessions with an own reset since the last `take_resets`. Not in the row
     #: itself, because that is `data.connection`.
     _resets: list[tuple[int, dict[str, int]]] = field(default_factory=list)
+    #: the rows of all sessions of the run in which J-Link reset the board on its own, in any way
+    reset_rows: list[int] = field(default_factory=list)
+
+    def reset_in_write(self, first: int) -> bool:
+        """From row `first` on, J-Link has reset the board on its own in a write session."""
+        return any(self.attempts[at].kind is js.Kind.MRAM_WRITE for at in self.reset_rows if at >= first)
+
+    def may_have_restarted(self, first: int) -> bool:
+        """The board, from row `first` on: J-Link has reset it on its own, or J-Link was stopped or crashed.
+        Then the probe can restart some seconds later, and reset the board."""
+        return any(at >= first for at in self.reset_rows) or any(
+            row.outcome in _CUT for row in self.attempts[first:])
 
     def new_entry(self, report: Mapping[str, Any] | None = None) -> None:
         """`report`: of the entry that starts now."""
@@ -152,6 +170,8 @@ class Sessions:
             resets = resets_on_its_own(f"{outcome.stdout}\n{outcome.stderr}", script)
             if resets["connectUnderReset"]:
                 self._resets.append((len(self.attempts) - 1, resets))
+            if any(resets.values()):
+                self.reset_rows.append(len(self.attempts) - 1)
             self._log(row, script, outcome, build_root)
         return row
 

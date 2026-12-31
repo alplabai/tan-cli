@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """tan-cli#1825: the M55 that a write does not halt, held through its own debug port.
 
-READ, HOLD and RELEASE on the M55-HP are recorded with J-Link V10.16 (`jlink_transcripts/V10.16/other-core-*.txt`).
-What no board has shown yet comes from `_Chip`, a small model of the debug port that answers in the recorded form:
-a port without an answer, lines without effect, the M55-HE, a reset. It shows what the scripts do, not that the
-board does the same. V9.74 is not recorded."""
+READ, HOLD and RELEASE on the M55-HP, and its port without an answer, are recorded with J-Link V10.16
+(`jlink_transcripts/V10.16/other-core-*.txt`). What no board has shown yet comes from `_Chip`, a small model of the
+debug port that answers in the recorded form: other kinds of silence, lines without effect, the M55-HE, a reset. It
+shows what the scripts do, not that the board does the same. V9.74 is not recorded."""
 from __future__ import annotations
 
 import itertools
@@ -22,13 +22,12 @@ from tan.core.ram_run import HE_AP_ADDR, HP_AP_ADDR, M55_CPUID
 
 RECORDED = Path(__file__).resolve().parents[1] / "fixtures" / "jlink_transcripts"
 FILES = {name: (RECORDED / "V10.16" / f"other-core-{name}.txt").read_text(encoding="utf-8")
-         for name in ("read", "read-held", "hold", "release", "read-reset-mark")}
+         for name in ("read", "read-held", "hold", "release", "read-reset-mark", "read-no-answer")}
 #: From one round, in this order: READ, HOLD, READ, RELEASE.
 READ, HOLD, READ_HELD, RELEASE = (FILES[name] for name in ("read", "hold", "read-held", "release"))
-#: The last read of TAR in READ. `read-reset-mark` is older than these lines.
+#: The last read of TAR in READ.
 TAR_AGAIN = ("J-Link>ReadAP 1\nReading AP register 1 = 0xE000EDF0 (0 read repetitions needed)\n"
              "J-Link>ReadDP 3\nReading DP register 3 = 0xE000EDF0 (0 read repetitions needed)\n")
-_LAST_TAR = "Writing AP register 1 = 0xE000EDF0 (0 write repetitions needed)\n"
 HP = oc.Port("m55_hp", HP_AP_ADDR, 1024.0)
 HE = oc.Port("m55_he", HE_AP_ADDR, 256.0)
 HEAD = ("exec DisableAutoUpdateFW", "si SWD", "speed 1000")
@@ -95,14 +94,34 @@ def test_a_recording_has_no_private_numbers(name):
 
 
 def test_the_recorded_mark_of_a_reset():
-    """From a core whose DHCSR nobody had read since its reset. The two answers about TAR are made by hand."""
-    old = FILES["read-reset-mark"]
-    assert TAR_AGAIN not in old and READ.count(TAR_AGAIN) == 1
-    assert read(old).state is State.NOT_PROVEN  # not every line of the script
-    marked = old.replace(_LAST_TAR, _LAST_TAR + TAR_AGAIN)
+    """The first READ after a reset by J-Link of a board whose M55-HP was held. That core runs again."""
+    marked = FILES["read-reset-mark"]
     assert read(marked) == oc.Result(State.PROVEN, None, 0x03150000, None, 0x4C013477)
+    now = oc.judge_end(HP, marked, "", 0)
+    assert now.was_reset and now.state is State.FREE
+    assert read(marked.replace(TAR_AGAIN, "")).state is State.NOT_PROVEN  # not every line of the script
     found = oc.judge_held(HP, marked, "", 0)
     assert (found.state, found.reason) == (State.NOT_PROVEN, "the core was reset")
+
+
+def test_the_recorded_port_without_an_answer():
+    """A board whose boot list starts no program on the M55-HP. Three looks were the same but for the uptime."""
+    silent = FILES["read-no-answer"]
+    sent = [line.removeprefix("J-Link>") for line in silent.splitlines() if line.startswith("J-Link>")]
+    assert ap.script(HEAD, oc.read_steps(HP)) == "\n".join(sent) + "\n"
+    look = read(silent)
+    assert read(silent, stderr="jlink-run: text of a wrapper\nTAN_JLINK_STARTS=1\n") == look
+    assert look == oc.Result(
+        State.SILENT_ONCE, "nothing answered at 0x00200000", dpidr=0x4C013477, silence="failed")
+    assert oc.settle([look] * 2) is None
+    settled = oc.settle([look] * 3)
+    assert (settled.state, settled.found) == (State.NO_ANSWER, oc.Found.SILENT)
+    after = oc.judge_end(HP, silent, "", 0)
+    assert not after.was_reset and oc.settle_end([after]) is None
+    assert oc.settle_end([after] * 3).state is State.NO_ANSWER
+    assert oc.judge_held(HP, silent, "", 0).state is State.NOT_PROVEN
+    # The model fails the writes, too, and keeps the error. The verdict is the same.
+    assert read(_Chip(dead=(HP.address,)).run(oc.read_steps(HP))) == look
 
 
 def test_v9_74_is_still_not_recorded():

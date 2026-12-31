@@ -49,12 +49,15 @@ _HELP = "the help of an option"
 _POWER = "`flow_d_power_advice` takes it out, or it is said only after a good comparison"
 _NO = "it says that the board must stay on, or needs no restart"
 _FACT = "a fact and no advice"
+_OTHER_CORE = ("each place that says it asks for an open flash first, and `tan flash` starts no J-Link when it "
+               "cannot read a record")
 MAY_STAY = {
     ("commands/flash_cmd.py", "peripherals keep the state the previous firmware left (tan reset first for a "
                               "clean start)"): _HELP,
     ("commands/flash_options.py", "or a mix of the old and the new one, until you switch the board's power "
                                   "off and on"): _HELP,
     ("commands/flash_options.py", "Weaker than reading after a cold power cycle"): _HELP,
+    ("commands/flash_options.py", "restart the board with `tan reset`, or switch its power off and on"): _HELP,
     ("commands/monitor_cmd.py", "Power-cycle the board yourself; works over rfc2217://"): _HELP,
     ("commands/monitor_session.py", "power-cycle the board and retry, or raise --break-timeout."):
         "`_then` says it only without an open flash",
@@ -90,6 +93,10 @@ MAY_STAY = {
                               "the release"): "only `tan reset` says it, and only the release ends that state",
     ("core/long_write_messages.py", "Do not reboot the board: wait until no `flash_erase` or `mtd_debug` runs"):
         _NO,
+    ("core/other_core_messages.py", "restart the chip in the middle"): _FACT,
+    ("core/other_core_messages.py", "its program could restart the chip"): _FACT,
+    ("core/other_core_messages.py", "`tan reset` restarts the board"): _OTHER_CORE,
+    ("core/other_core_messages.py", "switch the board's power off and on."): _OTHER_CORE,
     ("core/ram_load_check.py", "a reset or halt problem in the load session, which must not reset the target"):
         _FACT,
     ("core/watchdog.py", "the watchdog of the old program, which can restart the chip during the write"): _FACT,
@@ -99,8 +106,8 @@ MAY_STAY = {
         "`flash_watchdog` says `LEFT_OFF_ONLY` for a board with an open flash",
     ("core/watchdog.py", " To restart the board, run `tan reset`."): _POWER,
 }
-#: Whole strings: the name of the command in a title.
-NAMES = {("commands/reset_cmd.py", "tan reset")}
+#: Whole strings: the name of the command, in a title or to compare it. A user never sees them alone.
+NAMES = {("commands/reset_cmd.py", "tan reset"), ("commands/jlink_lease.py", "tan reset")}
 
 
 def _texts(tree):

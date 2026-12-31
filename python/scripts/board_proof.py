@@ -217,6 +217,14 @@ def _version_at(commit: str) -> str:
     return found[0]
 
 
+def _held_other_core(report: Any) -> bool:
+    """Each counted flash says so. `None`, the rule does not apply, counts only for a known module that has no
+    Ensemble E8. A record without the field is of an older script."""
+    exempt = re.fullmatch(r"E1M-(?!AEN8)[A-Z0-9-]+", str(report.som)) is not None
+    return all("otherCoreTested" in run and (
+        run["otherCoreTested"] is True or exempt and run["otherCoreTested"] is None) for run in report.of("flash"))
+
+
 def proof(results: Path) -> tuple[str, str, str, str]:
     """`(commit, context, state, description)`. It takes nothing on trust that it can calculate again."""
     sys.path.insert(0, str(REPOSITORY / "python"))
@@ -243,6 +251,9 @@ def proof(results: Path) -> tuple[str, str, str, str]:
     if code not in (brt.EXIT_PASS, brt.EXIT_FAIL):
         raise Refused("This test is incomplete or was only a part, so it proves nothing for a release. Run "
                       "the full test, and post that.")
+    if code == brt.EXIT_PASS and not _held_other_core(report):
+        raise Refused("The flashes in results.json do not show that tan held the other Cortex-M55 and let it run "
+                      "again. Run the test again with the script of the commit to release.")
     # A proven failure is refused too, and must not look like a pass that was lost.
     lost = "This test failed, and its result is not stored. " if code == brt.EXIT_FAIL else ""
     commit, name = brt.CLEAN_SOURCE.fullmatch(source), re.match(r"(Linux|Windows) ", system)

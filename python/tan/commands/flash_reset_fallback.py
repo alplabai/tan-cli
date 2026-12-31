@@ -10,6 +10,7 @@ from tan.commands.flash_sessions import OwnReset, Sessions
 from tan.core import flow_d_running as running
 from tan.core.flash_backup import OPEN
 from tan.core.flow_d_report import VERIFICATION_READBACK
+from tan.core.other_core_plan import probe_core
 from tan.envelope import Issue
 
 
@@ -51,8 +52,8 @@ def _next_step(entry: Any, jlink: dict[str, Any], nothing: bool, resets: Sequenc
                     "write again only because of this.")
     elif jlink.get("verification") != VERIFICATION_READBACK:
         return ("tan did not compare the data with the chip. To compare it without another write, read it with "
-                f"`tan probe dump ADDR LENGTH --out FILE{_same_probe(entry.probe or {})}`. If it differs, keep "
-                "the board switched on and run the same command again.")
+                f"`tan probe dump ADDR LENGTH --out FILE{_same_probe(entry.probe or {})}{probe_core(jlink)}`. "
+                "If it differs, keep the board switched on and run the same command again.")
     if any(r.write_follows for r in resets):
         return "tan compared the data with the chip, so no second flash is needed."
     return "The write was finished before that, so this reset is no reason to write again."
