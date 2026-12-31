@@ -332,6 +332,7 @@ def test_sigquit_says_that_the_core_may_be_halted(tmp_path, monkeypatch, capsys,
     said = capsys.readouterr().err
     assert end.value.code == 131 and fake.halted is (when == "after") and len(_notes()) == (when == "after")
     assert said.count("The M55-HP may still be halted by tan.") == (when == "after")
+    assert when == "after" or "tan was" not in said and "written" not in said  # as before: `jlink_process` says it
 
 
 def test_a_failed_write_without_its_block_is_not_called_nothing_written(tmp_path, monkeypatch):

@@ -181,14 +181,15 @@ def test_a_judged_flash_has_the_right_order(tmp_path, sessions, fits):
 # ── the board repeat test ───────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("case, shown", [
-    ({}, "held: 4"),
+@pytest.mark.parametrize("case, shown, code", [
+    ({}, "held: 4", 3),
     ({"otherCore": SILENT, "sessions": _names([CHECK] * 3 + [HALT, WRITE, BACK])},
-     "no core answered, and no program for it: 4"),
-    ({"otherCore": QUIET, "sessions": _names([*GOOD, CHECK, CHECK])}, "held: 4")])
-def test_the_usual_boards_pass(tmp_path, case, shown):
-    code, record, text = _run(_bench(tmp_path, flash=case), *FLASH)
-    assert code == 3 and record["reasons"] == [], text
+     "no core answered, and no program for it: 4", 2),
+    ({"otherCore": QUIET, "sessions": _names([*GOOD, CHECK, CHECK])}, "held: 4", 2)])
+def test_the_flashes_of_the_usual_boards_are_good(tmp_path, case, shown, code):
+    """Without a program for the core they test nothing about it (test_board_other_core_tested.py)."""
+    got, record, text = _run(_bench(tmp_path, flash=case), *FLASH, "--without-other-core")
+    assert got == code and len(record["reasons"]) == (code == 2) and "failed" not in text, text
     assert f"| The other Cortex-M55 during a flash | {shown} |" in text and "| flash | 3 of 3" in text
 
 

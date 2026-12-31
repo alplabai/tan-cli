@@ -505,6 +505,26 @@ def other_core_states(envelope: Any) -> list[str]:
     return out
 
 
+def other_core_tested(envelope: Any) -> bool:
+    """tan held the other Cortex-M55 in each flash, and let it run again. Without a program for that core a flash
+    can be good without that (`held_problem`)."""
+    cores = [_dict(jlink.get("otherCore")) for jlink in _blocks(envelope)]
+    return bool(cores) and all(core.get("state") == "held" and core.get("released") is True for core in cores)
+
+
+def lists_both_cores(envelope: Any) -> bool | None:
+    """Whether the boot list in this preview starts a program on both Cortex-M55 cores. `None`: tan does not name
+    the programs, as in a package that the user supplied."""
+    names: set[str] = set()
+    for entry in entries_of(envelope) or []:
+        if entry.get("status") != "skipped":
+            rows = _rows(_dict(_dict(entry.get("plan")).get("atoc")).get("entries"))
+            if rows is None:
+                return None
+            names |= {str(row.get("name")).lower() for row in rows}
+    return {"m55_he", "m55_hp"} <= names
+
+
 # ── judging a run ───────────────────────────────────────────────────────────
 
 

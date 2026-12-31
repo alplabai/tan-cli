@@ -67,8 +67,8 @@ E1M-AEN801 if that is your module.
 tan init --template minimal-app --name ram-a --som E1M-AEN803 --sdk-root SDK
 ```
 
-Replace `board.yaml` in each project with this. Keep the last two lines **only in `ram-a` and
-`ram-b`**: they make a program that runs from RAM.
+Replace `board.yaml` **in `ram-a` and `ram-b`** with this. The last two lines make a program that runs
+from RAM.
 
 ```yaml
 som:
@@ -86,10 +86,33 @@ diagnostics:
   link: itcm
 ```
 
-`os: "off"` switches a core off, so tan builds and writes no program for it. Without these lines the
-build also makes alp-sdk's stock program for the M55-HP. Each flash would then write that same data
-again, which proves no write, and the test fails. tan says in each flash that these cores are off
-(`flash.slice-skipped`); that is expected.
+Replace `board.yaml` **in `flash-a` and `flash-b`** with this. It builds the same source for both
+Cortex-M55 cores:
+
+```yaml
+som:
+  sku: E1M-AEN803
+  hw_rev: r2
+cores:
+  m55_he:
+    os: zephyr
+    app: .
+  m55_hp:
+    os: zephyr
+    app: .
+  a32_cluster:
+    os: "off"
+```
+
+**The flash projects need a program for both Cortex-M55 cores.** J-Link halts only one of them for a write,
+and tan must hold the other one (tan-cli#1825). Without a program that core does not answer, tan has nothing
+to hold, and the flash stage ends as "not tested". See
+[The flash stage says "not tested"](#the-flash-stage-says-not-tested).
+
+`os: "off"` switches a core off, so tan builds and writes no program for it. tan says in each flash which
+cores are off (`flash.slice-skipped`); that is expected. Do not leave `m55_hp` out in a flash project: the
+build then makes alp-sdk's stock program for it. Each flash would write that same data again, which proves
+no write, and the test fails.
 
 `hw_rev` is the hardware revision of your module, `r1` or `r2`. It is the last part of Alp Lab's
 board number: `E1M-AEN-2626-R2` is `r2`. We have not checked whether this number is printed on every
@@ -140,8 +163,7 @@ py -3.12 python\scripts\board_repeat_test.py --confirm --write-flash `
 `--confirm` is only for the RAM stage. **The flash stage runs without `--confirm` and without
 `--atoc-unqueryable`,** and tan must not have a question in any of its runs. A run with a question
 stops with `flash.atoc-replacement-unacknowledged`, and the test does not pass. That happens when the
-board starts another program, such as Linux or a program for the other core, also alp-sdk's stock one
-from an earlier flash. Use a board without one.
+board starts another program that the flash projects do not have, such as Linux. Use a board without one.
 To test tan up to 0.9.0-rc4, add `--flash-arg=--confirm --flash-arg=--atoc-unqueryable`.
 
 `tan flash` must also find alp-sdk. After `tan bootstrap` it does. If it reports
@@ -151,6 +173,8 @@ To test tan up to 0.9.0-rc4, add `--flash-arg=--confirm --flash-arg=--atoc-unque
 * Without `--write-flash` nothing is written to flash memory. With it, the script first prints
   what it will write and where, and then starts without asking. It refuses to start when the two
   flash projects write different addresses or the same data.
+* `--without-other-core` goes on with the flash stage when tan did not hold the other Cortex-M55. A result with
+  this option never counts for a release, also when every flash held that core.
 * `--stage connections` runs one stage alone. `--connections N`, `--ram N` and `--flash N` change
   the counts. The summary then says "PARTIAL, not a release test".
 * On a bench with several probes, add `--probe-serial`, or on Linux `--probe-usb-path`. tan cannot
@@ -213,6 +237,9 @@ A pass needs all of these:
   before each write session the halt, then a good check, and no halt or release after that check. A
   board without a program for that core also passes when no core answers at its debug port, which tan has to see
   in three checks. The summary has a line with the number of flashes for each case.
+* On a module whose other Cortex-M55 tan can hold (E1M-AEN801 and E1M-AEN803), tan held it **and let it run
+  again** in every counted flash (`state` is `held`, `released` is `true`). Otherwise the flash stage is "not
+  tested" and the exit code is 2, although the flashes were good. This does not apply to other modules.
 * That core was not left halted, with or without a warning. tan must say clearly what became of it: it runs again
   (`released`), which a check after the reset must show, or no core answers after the reset
   (`silentAfterReset`) and the boot list starts none (`startedByList` is `false`). `startedByList` is about the
@@ -315,6 +342,30 @@ programs and wait until no `tan` and no `JLinkExe` (`JLink.exe` on Windows) is l
 the file. If J-Link has not ended after more than an hour, treat the board as half written and flash
 it again by hand. If a connection or RAM run reports a J-Link that may still use the board, wait in
 the same way; there is no file then.
+
+### The flash stage says "not tested"
+
+The flashes were good, but in at least one of them tan did not both hold the other Cortex-M55 and let it run
+again. So nothing shows that tan can do that. The usual cause is a flash project without a program for the
+M55-HP: the first flash then takes that core out of the boot list, and after its reset no core answers there.
+
+The script says it as early as it can, to save flashes:
+
+* Before the first run, when tan's preview names a boot list without both cores. This is only a warning, and the
+  test goes on. For a package that you supply, tan does not name the programs, so there is no warning.
+* After the first flash, which is not counted, or after a counted one. The stage ends there.
+  `--without-other-core` goes on, but its result never counts for a release.
+
+To correct it, build both flash projects for both cores, as in [Create the projects](#create-the-projects).
+To see that both programs are in the list, run this before the test:
+
+```sh
+tan flash flash-a --dry-run --format json
+```
+
+`plan.atoc.entries` of the first entry in `data.entries` must name `m55_he` and `m55_hp`. After a flash,
+`tan probe boot-list --format json` shows the list on the board. Both programs must be there with `start` =
+`boot`.
 
 ## The board boot list test
 

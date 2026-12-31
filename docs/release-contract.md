@@ -509,6 +509,8 @@ show that connecting to one is reliable. Before you push the tag:
    the summary can name the commit. `tan --version` must print the version to release.
 2. Run the full [board repeat test](board-repeat-test.md) (300 connections, 50 RAM runs,
    20 flashes) **on Linux and on Windows**, each with one real board. It does not run on macOS.
+   Both flash projects need a program for both Cortex-M55 cores, otherwise the flash stage is "not tested"
+   and the result cannot be stored.
 3. Both runs must end with exit code 0, and both summaries must be titled "PASS". Exit code 2
    (incomplete) or 3 (partial) is not a pass.
 4. Check that both summaries name the commit you will tag, without local changes.
