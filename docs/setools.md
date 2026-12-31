@@ -727,8 +727,9 @@ J-Link halts one Cortex-M55 for the write (tan-cli#1825). A program on the other
 the middle of it, for example with its watchdog. So on an Ensemble E8, `tan flash` and `--raw` also halt the
 other one, through its own debug port, in short J-Link sessions. They send no `connect`, because a `connect` that
 fails resets the board. The three sessions in the table were measured on the M55-HP of an E1M-AEN803 with J-Link
-V10.16. Not measured yet: J-Link V9.74, the same sessions on the M55-HE, a port that does not answer, and a held
-core during a real write.
+V10.16. There, the port of the M55-HP gave no answer after a write of a boot list that starts no program on that
+core, and a reset. Not measured yet: J-Link V9.74, the same sessions on the M55-HE, and a held core during a real
+write.
 All other sessions of the flash use the J-Link flash device of the write (`jlink_flash_device`). When its name ends
 with the core, for example `_HE`, they can only take that core. **When it names no core, J-Link looks for one again
 in each session**, so it can take the held core and let it go on at the end. Then tan never says `held` and always

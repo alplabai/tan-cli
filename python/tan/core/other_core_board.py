@@ -7,8 +7,9 @@ the recorded outputs of the tests, and no other code.
 Measured with J-Link V10.16 on the M55-HP of an E1M-AEN803: READ (273 sessions, 1.40 s on average), HOLD (121,
 2.39 s) and RELEASE (118, 1.33 s), all with the expected verdict and without a reset. In a later round the core
 stayed held in 25 of 25 tries, also after sessions with `connect` to the M55-HE. In 5 of them it had a running
-watchdog, which stands still while the core is held. Not measured: a port that does not answer, V9.74, the M55-HE
-through this path, and anything after a real write to the flash memory."""
+watchdog, which stands still while the core is held. After a write of a boot list without a program for the core, and
+a reset, its port gave no answer: every read failed, 3 to 42 s after the write session. Not measured: V9.74, the
+M55-HE through this path, and anything else after a real write to the flash memory."""
 from __future__ import annotations
 
 from enum import StrEnum

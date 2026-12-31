@@ -32,6 +32,7 @@ Recorded on an E1M-AEN803 (M55-HE) with a J-Link V13. Older V9.74 recordings are
 | `watchdog-load-other` | the same with another value in LOAD: J-Link ends the script at the check of LOAD, exit code not 0 | to do | yes |
 | `other-core-read`, `other-core-hold`, `other-core-read-held`, `other-core-release` | in this order: the M55-HP read, halted, read again and let go through its own debug port without `connect` (tan-cli#1825); the uptime, the model and the hardware version of the probe are taken out | not recorded yet | yes |
 | `other-core-read-reset-mark` | the first `other-core-read` after a reset by J-Link (`RSetType 2`, `r`) of a board whose M55-HP was held: it runs again, and its DHCSR has the mark of the reset; the same parts are taken out | not recorded yet | yes |
+| `other-core-read-no-answer` | `other-core-read` after a flash write and a reset, when the boot list on the board starts no program on the M55-HP: every read of its port fails, and J-Link ends with exit code 0; the same parts are taken out | not recorded yet | yes |
 | `hang-flash-ram` | `ram-start`, hung after `S/N:` until SIGTERM ended it after 524 s | yes | never seen |
 | `crash-open` | the `open` session, SIGSEGV after `S/N:` (exit 139) | yes | never seen |
 | `crash-flash-ram` | a `tan flash --ram` session, SIGSEGV after `S/N:` (exit 139) | yes | never seen |
