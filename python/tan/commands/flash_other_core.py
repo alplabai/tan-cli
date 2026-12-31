@@ -327,7 +327,9 @@ class OtherCore:
         from tan.commands.flash_sector_guard import jlink_may_run
 
         jlink, guard, stops = self._jlink(), self._guard, [why for _e, why in self._ctx.stopped_by]
-        wrote = jlink.get("haltBeforeWrite", {"written": "nothing"}).get("written")
+        #: Without the block, only `flash_stopped` knows whether a write has started.
+        without = {"written": "nothing"} if flash_stopped.nothing_since_halt() else {}
+        wrote = jlink.get("haltBeforeWrite", without).get("written")
         #: "unconfirmed" after a failed write: nobody knows whether the reset was sent.
         reset = jlink.get("reset")
         return plan_.Facts(

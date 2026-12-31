@@ -14,8 +14,8 @@ from typing import Any
 
 from board_repeat_judge import (
     FAIL_CODES, FAILED, OK, Image, _address, _count, _dict, _rows, _sha256, board_ids, chip_id,
-    entries_of, file_sha256, held_problem, hidden_retries, issue_codes, issue_problem, jlink_left_running,
-    other_core_repeats, second_reads)
+    end_problem, entries_of, file_sha256, held_problem, hidden_retries, issue_codes, issue_problem,
+    jlink_left_running, left_halted, other_core_repeats, second_reads)
 from board_repeat_judge import judge as judge_flash
 from tan.core import dhcsr
 from tan.core import flash_boot_list as core
@@ -163,20 +163,32 @@ def reset_problem(envelope: Any) -> str | None:
         _dict(e.get("jlink")).get("reset") == "unconfirmed" for e in entries_of(envelope) or [])
     if unsure:
         return FAIL_CODES[RESET_UNCONFIRMED]
-    return FAIL_CODES[LEFT_HALTED] if LEFT_HALTED in issue_codes(envelope) or _left(envelope) else None
+    if LEFT_HALTED in issue_codes(envelope) or left_halted(envelope):
+        return FAIL_CODES[LEFT_HALTED]
+    # Only a flash of both programs has tan's own reset, so its boot list starts one on each core.
+    silent = any(_dict(_dict(e.get("jlink")).get("otherCore")).get("silentAfterReset") is True
+                 for e in entries_of(envelope) or [])
+    return "the other Cortex-M55 did not answer after the reset, but the list starts a program on it" if (
+        silent) else None
 
 
-def _left(envelope: Any) -> list[Any]:
-    """Why the other Cortex-M55 is halted, or may be, for each entry where tan says so."""
-    cores = [_dict(_dict(e.get("jlink")).get("otherCore")) for e in entries_of(envelope) or []]
-    return [c["leftHalted"] for c in cores if c.get("leftHalted") is not None]
-
-
-def stop_problem(envelope: Any) -> str | None:
+def stop_problem(envelope: Any, halted: bool) -> str | None:
     """The fault of a flash that stopped before its write, and did not let the other Cortex-M55 go on that it
-    had halted itself."""
-    return ("the other Cortex-M55 may still be halted after tan had stopped"
-            if any(why not in FOUND_HALTED for why in _left(envelope)) else None)
+    had halted itself. `halted`: see `other_core_problem`."""
+    left = left_halted(envelope)
+    if any(why not in FOUND_HALTED for why in left):
+        return "the other Cortex-M55 may still be halted after tan had stopped"
+    return ("tan says that an earlier tan had halted the other Cortex-M55, but the flash before had not"
+            if "halted-by-earlier-tan" in left and not halted else None)
+
+
+def other_core_problem(envelope: Any, wrote: bool, resets: bool, halted: bool) -> tuple[str | None, bool]:
+    """The fault of how a flash left the other Cortex-M55, and whether it left it halted. `halted`: the flash
+    before it in this run did."""
+    problem = reset_problem(envelope) if resets else None
+    if not wrote:
+        problem = stop_problem(envelope, halted)
+    return problem or end_problem(envelope, wrote), bool(left_halted(envelope))
 
 
 def _expected(envelope: Any, resets: bool) -> set[str]:
@@ -185,7 +197,7 @@ def _expected(envelope: Any, resets: bool) -> set[str]:
     cannot know whether it starts a program on a core that does not answer."""
     blocks = [_dict(e.get("jlink")) for e in entries_of(envelope) or [] if e.get("status") != "skipped"]
     out = set()
-    if resets or all(why in STAYS_HALTED for why in _left(envelope)):
+    if resets or all(why in STAYS_HALTED for why in left_halted(envelope)):
         out.add(LEFT_HALTED)
     if (not any(held_problem(b, (False, None)) for b in blocks)
             and any(_dict(b.get("otherCore")).get("state") == "not-held" for b in blocks)):
@@ -226,7 +238,7 @@ def judge(code: int, envelope: Any, image: Image, want: Expect | None,
         return OK, "", {}
     found = judge_flash("flash", code, envelope, image, {}, "",
                         ("pin-reset", "booted", "unconfirmed") if resets else ("not-sent",),
-                        (False, None))
+                        (False, None), may_stay=True)
     if found[0] == OK and any(
             chip_id(_dict(b.get("idCheck")).get("dpidr")) is None for b in blocks):
         return FAILED, "tan did not check the chip ID before the write", found[2]

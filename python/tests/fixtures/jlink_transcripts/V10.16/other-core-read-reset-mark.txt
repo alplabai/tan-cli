@@ -25,7 +25,7 @@ Select SWD by sending SWD switching sequence.
 J-Link>SWDReadDP 0
 Read DP register 0 = 0x4C013477
 J-Link>ReadDP 1
-Reading DP register 1 = 0xF0000000 (0 read repetitions needed)
+Reading DP register 1 = 0xF0000040 (0 read repetitions needed)
 J-Link>WriteDP 0 0x0000001E
 Writing DP register 0 = 0x0000001E (0 write repetitions needed)
 J-Link>WriteDP 2 0x00000000
@@ -35,7 +35,7 @@ Writing DP register 1 = 0x50000000 (0 write repetitions needed)
 J-Link>Sleep 50
 Sleep(50 ms)
 J-Link>ReadDP 1
-Reading DP register 1 = 0xF0000000 (0 read repetitions needed)
+Reading DP register 1 = 0xF0000040 (0 read repetitions needed)
 J-Link>WriteDP 2 0x00200DF0
 Writing DP register 2 = 0x00200DF0 (0 write repetitions needed)
 J-Link>ReadAP 3
@@ -76,6 +76,10 @@ J-Link>ReadDP 3
 Reading DP register 3 = 0x00000059 (0 read repetitions needed)
 J-Link>WriteAP 1 0xE000EDF0
 Writing AP register 1 = 0xE000EDF0 (0 write repetitions needed)
+J-Link>ReadAP 1
+Reading AP register 1 = 0xE000EDF0 (0 read repetitions needed)
+J-Link>ReadDP 3
+Reading DP register 3 = 0xE000EDF0 (0 read repetitions needed)
 J-Link>ReadAP 3
 Reading AP register 3 = 0x03150000 (0 read repetitions needed)
 J-Link>ReadDP 3

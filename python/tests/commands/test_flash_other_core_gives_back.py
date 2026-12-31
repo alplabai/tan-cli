@@ -8,9 +8,11 @@ import signal
 from dataclasses import replace
 
 import pytest
+from typer.testing import CliRunner
 
-from tan.commands import flash_other_core, flash_stopped, other_core_notes
+from tan.commands import flash_cmd, flash_other_core, flash_stopped, other_core_notes, run_cmd
 from tan.core.other_core_messages import FLASH_OR_RESET, NO_DEBUGGER
+from tan.core.run import RunAction
 from tests.commands.flow_d_transcripts import STOPPED_AT_HALT
 from tests.commands.test_flash_boot_list import DEVICE
 from tests.commands.test_flash_interrupt import default_sigint  # noqa: F401 (autouse)
@@ -18,6 +20,7 @@ from tests.commands.test_flash_other_core import (
     HALTED, LEFT, NEW_HE, TwoCores, _he, _notes, _other, _raw, _typed)
 from tests.commands.test_flash_other_core_after import _next
 from tests.commands.test_flash_sector_guard import _codes, _issue, _message
+from tests.commands.test_run_command import _app
 from tests.core.test_other_core import _Chip
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
@@ -173,7 +176,28 @@ def _at(fake, when, do):
     fake.before = before
 
 
-def _ends(monkeypatch, tmp_path, fake, when, name, **options):
+def _tan_flash(tmp_path, monkeypatch, **kw):
+    return flash_stopped.run(lambda: _he(tmp_path, monkeypatch, **kw))
+
+
+def _tan_run(tmp_path, monkeypatch, json_mode=False, **kw):
+    """`tan run --flash`, after its build."""
+    real = flash_cmd._run
+
+    def flash(**_options):
+        with monkeypatch.context() as patch:
+            patch.setattr(flash_cmd, "_run", real)
+            return _he(tmp_path, monkeypatch, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(run_cmd, "_build", lambda **_kw: (0, {"schemaVersion": "1", "slices": [], "warnings": []}, []))
+        patch.setattr(run_cmd, "decide_run_action", lambda *_a, **_k: RunAction.FLASH)
+        patch.setattr(flash_cmd, "_run", flash)
+        return run_cmd._run(build_root=str(tmp_path), sdk_root=None, sdk_root_for_stamp=None, board_yaml=None,
+                            flash=True, core=None, json_mode=json_mode)
+
+
+def _ends(monkeypatch, tmp_path, fake, when, name, command=_tan_flash, **options):
     """The whole command with a signal in the session `when`. tan must end by this signal."""
     number, killed = getattr(signal, name), []
 
@@ -187,7 +211,7 @@ def _ends(monkeypatch, tmp_path, fake, when, name, **options):
     old = signal.signal(signal.SIGTERM, signal.SIG_DFL)
     try:
         with pytest.raises(KeyboardInterrupt if name == "SIGINT" else _Ended):
-            flash_stopped.run(lambda: _he(tmp_path, monkeypatch, probe_kwargs=options))
+            command(tmp_path, monkeypatch, probe_kwargs=options)
     finally:
         signal.signal(signal.SIGTERM, old)
     assert killed == [number] * (name != "SIGINT")
@@ -292,3 +316,76 @@ def test_a_signal_during_a_write_that_wrote_nothing(tmp_path, monkeypatch):
     assert out[1]["interrupted"] == "SIGTERM"
     assert out[1]["entries"][0]["jlink"]["haltBeforeWrite"]["written"] == "nothing"
     assert fake.log[-2:] == ["look", "release"] and not fake.halted and _notes() == []
+
+
+@pytest.mark.parametrize("when", ["look", "after"])
+def test_sigquit_says_that_the_core_may_be_halted(tmp_path, monkeypatch, capsys, when):
+    """`jlink_process` ends tan with 131 when it comes during a session (on Windows Ctrl-Break, with 149)."""
+    fake = TwoCores(monkeypatch)
+
+    def quit_():
+        raise SystemExit(131)
+
+    _at(fake, when, quit_)
+    with pytest.raises(SystemExit) as end:
+        _tan_flash(tmp_path, monkeypatch, probe_kwargs={"no_reset": True})
+    said = capsys.readouterr().err
+    assert end.value.code == 131 and fake.halted is (when == "after") and len(_notes()) == (when == "after")
+    assert said.count("The M55-HP may still be halted by tan.") == (when == "after")
+
+
+def test_a_failed_write_without_its_block_is_not_called_nothing_written(tmp_path, monkeypatch):
+    fake, real = TwoCores(monkeypatch, stop_at=lambda line: line.startswith("loadbin")), flash_other_core.OtherCore._end
+
+    def end(self):
+        assert self._jlink().pop("haltBeforeWrite")["written"] != "nothing"
+        real(self)
+
+    monkeypatch.setattr(flash_other_core.OtherCore, "_end", end)
+    out = _tan_flash(tmp_path, monkeypatch)
+    assert out[0] == 1 and "write" in fake.log and "release" not in fake.log and fake.halted
+    assert _other(out)["leftHalted"] == "write-not-good"
+
+
+# ── `tan run --flash` ───────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("name", ["SIGINT", "SIGTERM"])
+@pytest.mark.parametrize("when", ["look", "after"])
+def test_a_signal_ends_tan_run_as_it_ends_tan_flash(tmp_path, monkeypatch, capsys, name, when):
+    fake = TwoCores(monkeypatch)
+    _ends(monkeypatch, tmp_path, fake, when, name, _tan_run, no_reset=True)
+    written, said = when == "after", capsys.readouterr().err
+    assert ("write" in fake.log, fake.halted, len(_notes())) == (written, written, written)
+    assert ("The M55-HP may still be halted by tan." in said) is written
+    assert ("It lets that core go on, and then ends." in said) is not written
+
+
+@pytest.mark.parametrize("name", [None, "SIGINT", "SIGTERM"])
+def test_a_signal_during_the_write_of_tan_run(tmp_path, monkeypatch, name):
+    """tan waits for J-Link. The result is that of `tan flash`, with the text of the build before it."""
+    outs = []
+    for number, command in enumerate((_tan_flash, _tan_run)):
+        folder, fake = tmp_path / str(number), TwoCores(monkeypatch)
+        folder.mkdir()
+        if name:
+            _at(fake, "write", lambda: signal.raise_signal(getattr(signal, name)))
+        with monkeypatch.context() as patch:
+            old = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            try:
+                outs.append(command(folder, patch)[:4])
+            finally:
+                signal.signal(signal.SIGTERM, old)
+        assert "write" in fake.log
+    flashed, ran = outs
+    assert ran[0] == flashed[0] and set(ran[1]) == set(flashed[1])
+    assert ran[1].get("interrupted") == flashed[1].get("interrupted") == ("SIGTERM" if name == "SIGTERM" else None)
+    assert [i.code for i in ran[2]] == [i.code for i in flashed[2]] and len(ran[3]) >= len(flashed[3])
+
+
+@pytest.mark.parametrize("form", ["text", "json"])
+def test_tan_run_keeps_its_exit_code_after_a_signal(monkeypatch, form):
+    """`tan flash` has 128 + signal in text mode, `tan run` has not."""
+    monkeypatch.setattr(run_cmd, "_run", lambda **_kw: (1, {"interrupted": "SIGTERM"}, [], ["the end"]))
+    out = CliRunner().invoke(_app(), ["run", "--flash", "--format", form])
+    assert out.exit_code == 1 and ("the end" if form == "text" else '"interrupted":"SIGTERM"') in out.output

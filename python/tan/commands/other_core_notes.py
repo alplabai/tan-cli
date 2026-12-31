@@ -141,8 +141,8 @@ def put_back(names: jlink_notes.Names, own: Path | None, may_be_open: bool, good
 
 def reset_sent(names: jlink_notes.Names, own: Path | None = None) -> None:
     """After `tan reset`, or after a good flash whose core does not answer: the note stays, but it blocks nothing
-    and tan does not say it any more. Also when the console showed a restart: that is only one core, and nobody
-    has measured that a reset starts the halted one."""
+    and tan does not say it any more. Also when the console showed a restart: that is only one core. That
+    a reset starts the halted one, too, was measured on one module (`other_core_board`)."""
     for note in sure(names, own):
         _save(replace(note, reset_sent=True))
 

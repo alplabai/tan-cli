@@ -209,9 +209,14 @@ A pass needs all of these:
 * Every RAM run printed the name of its own program.
 * Every flash wrote exactly what tan's preview named, was read back in a new J-Link session after
   the reset, matched the image, and differed from the flash before it. The reset was confirmed.
-* tan held the other Cortex-M55 during each write (`jlink.otherCore`), and that core was not left halted. A
+* tan held the other Cortex-M55 during each write (`jlink.otherCore`). The list of sessions must show it, too:
+  before each write session the halt, then a good check, and no halt or release after that check. A
   board without a program for that core also passes when no core answers at its debug port, which tan has to see
   in three checks. The summary has a line with the number of flashes for each case.
+* That core was not left halted, with or without a warning. tan must say clearly what became of it: it runs again
+  (`released`), which a check after the reset must show, or no core answers after the reset
+  (`silentAfterReset`) and the boot list starts none (`startedByList` is `false`). `startedByList` is about the
+  list before the flash. So in the first flash, which can replace the list of another program, it may have any value.
 * At most 3 hidden retries in all runs, at most 1 in the RAM stage and none in the flash stage. A
   hidden retry is a J-Link session that did not end well in a run that succeeded, or that tan or a
   wrapper script repeated by itself. A second read-back with the core halted is one too, also when it
@@ -280,6 +285,8 @@ with the transcripts of the failed run, listed in `results.json`.
 | `failed: the reset after the flash was not confirmed` | The image is in the flash memory, but nothing shows that the board started it. |
 | `failed: tan did not hold the other Cortex-M55 during the write` | `flash.other-core-not-held`. A program on that core could have restarted the chip in the middle of the write. See [The other Cortex-M55 during a write](setools.md#the-other-cortex-m55-during-a-write). |
 | `failed: after the flash the other Cortex-M55 may still be halted, or run its old program` | `flash.other-core-left-halted`. The write was good and tan ended with exit code 0, but it did not see that the reset reached that core. The message of tan says what to do. |
+| `failed: the list of sessions does not show that the other Cortex-M55 was held at each write`, or `... runs again` | tan says that it held that core, or let it go on, but its list of J-Link sessions does not fit to that. Do not trust the write. This is a fault of tan. |
+| `failed: tan did not say how it left the other Cortex-M55` | None of the good answers above is there, or two of them, or the core stays halted without a warning. This is a fault of tan. |
 | `failed: J-Link had to reset the board to connect` | `flash.ram-reset-fallback` in the first RAM run can come from a sleeping program that was on the board. Reset the board and start again. `flash.reset-fallback` is the same for the flash stage: J-Link could not connect to the core in one of its sessions. A sleeping program can cause that, so check the program too. |
 | `a flash may still be writing` or `a J-Link may still use the board` | tan ended late or without its result, or could not stop J-Link. The test stops at once. See below. |
 | `failed: the flash was not confirmed by a read-back in a new session` | The data matched only inside the write session, where J-Link can answer from its cache. The new program probably put the chip to sleep. Use another program. |
@@ -342,9 +349,12 @@ python python/scripts/board_boot_list_test.py --sdk-root SDK --project flash-a -
   reset it.** With a damaged boot list J-Link may not reach it again. The script then writes nothing
   more. The old content is in `before.bin` in the output folder.
 * Almost all flashes of this test have `--no-reset`, so tan leaves the M55-HP halted (`flash.other-core-left-halted`), and
-  the test expects that. A flash after it that stops before its write must leave the core halted, too
-  (`halted-by-earlier-tan`). When tan had halted the core itself in that flash, it must let it go on, or the test fails. Switching the board off and on starts it again, but tan does not see that: the next tan
-  command can still say that the core is halted. After a good `--compare`, `tan reset` ends that.
+  the test expects that, with the warning. A flash after it that stops before its write must leave the core halted,
+  too, and say so (`halted-by-earlier-tan`). That answer counts only when the flash before it in this run left the
+  core halted. When tan had halted the core itself in that flash, it must let it go on, or the test fails. The list
+  of sessions must show the halt and the check before each write here, too. Switching the board off and on starts
+  the core again, but tan does not see that: the next tan command can still say that the core is halted. After a
+  good `--compare`, `tan reset` ends that.
 * The next run on this probe starts only after a good `--compare`. Use `--despite-open-run` only
   when you have made sure yourself that the flash memory is right.
 * The script does not read its source again at the end, and a change in `board_boot_list_*.py` does not

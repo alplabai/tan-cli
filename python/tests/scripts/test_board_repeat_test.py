@@ -113,7 +113,7 @@ else:
                  "binary": program, "dpidr": "0x4C013477", "transcriptPath": log,
                  "verification": "readback-verified", "freshReadback": {"state": "verified"},
                  "readback": {"performed": True, "ok": True, "regions": regions}, "reset": "pin-reset",
-                 "otherCore": {"state": "held", "tries": 1, **case.get("otherCore", {})}}}
+                 "otherCore": {"state": "held", "tries": 1, "released": True, **case.get("otherCore", {})}}}
     data["entries"] = [entry, {"id": "helper", "status": "skipped"}]
 code = 1 if case.get("errors") else 0
 envelope = {"command": argv[0], "ok": code == 0, "exitCode": code, "data": data, "issues": issues,
@@ -396,14 +396,14 @@ def _flash_case(tmp_path: Path) -> tuple[dict, "brt.Image", dict]:
     path.write_bytes(b"x" * 8)
     digest = hashlib.sha256(b"x" * 8).hexdigest()
     entry = {
-        "id": "m55_he", "status": "ok",
-        "plan": {"writes": [{"address": "0x80010000", "size": 8, "path": str(path)}]},
-        "jlink": {"dpidr": "0x4C013477", "otherCore": {"state": "held", "tries": 1},
+        "id": "m55_he", "status": "ok", "plan": {"writes": [{"address": "0x80010000", "size": 8, "path": str(path)}]},
+        "jlink": {"dpidr": "0x4C013477", "otherCore": {"state": "held", "tries": 1, "released": True},
                   "verification": "readback-verified", "freshReadback": {"state": "verified"},
-                  "reset": "pin-reset", "readback": {"ok": True, "regions": [{
-                      "address": "0x80010000", "size": 8, "sha256Expected": digest,
-                      "sha256Actual": digest, "match": True}]}}}
+                  "reset": "pin-reset", "readback": {"ok": True, "regions": [{"address": "0x80010000", "size": 8,
+                      "sha256Expected": digest, "sha256Actual": digest, "match": True}]}}}
     envelope = {"command": "flash", "ok": True, "exitCode": 0, "issues": [], "data": {"entries": [entry]}}
+    envelope["data"]["connection"] = {"attempts": [{"session": f"other core {n}", "outcome": "ok", "returncode": 0,
+        "kind": "mram-write" if n == "write" else "read"} for n in ("halt", "check", "write", "check")]}
     image = brt.read_image("p", envelope)
     assert image is not None
     return envelope, image, {0x80010000: digest}

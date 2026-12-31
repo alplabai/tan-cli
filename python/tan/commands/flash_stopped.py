@@ -202,6 +202,8 @@ def run(what: Callable[..., Any], **options: Any) -> Any:
     except SystemExit:
         if _ends_by is not None:
             _die(_ends_by)
+        if _other_core is not None and (note := _note()):
+            say(note)  # SIGQUIT, or Ctrl-Break on Windows, during a session (`jlink_process`)
         raise
     finally:
         _write = None

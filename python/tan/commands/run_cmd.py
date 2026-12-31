@@ -59,7 +59,7 @@ from typing import Any
 
 import typer
 
-from tan.commands import flash_cmd, flash_options as options
+from tan.commands import flash_cmd, flash_options as options, flash_stopped
 from tan.commands.build import execute
 from tan.commands.build_cmd import BuildError, _build
 from tan.core.flash_plan import resolve_artefact_path
@@ -328,8 +328,8 @@ def _run(
     # RunAction.FLASH: hardware target, `--flash`, this run's manifest write
     # confirmed -- reuse the native flash path, targeting the SAME project
     # `build_root` this run just built (not a bare "." under a different cwd).
-    flash_exit, flash_data, flash_issues, flash_text, _flash_sdk = flash_cmd._run(
-        **_flash_args_for(build_root, core),
+    flash_exit, flash_data, flash_issues, flash_text, _flash_sdk = flash_stopped.run(
+        flash_cmd._run, **_flash_args_for(build_root, core),  # says what a signal left behind (tan-cli#1825)
         sdk_root_arg=sdk_root,
         board_yaml=board_yaml,
         helper=None,

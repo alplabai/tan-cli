@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,10 +18,14 @@ from tests.scripts.test_board_boot_list_test import (  # noqa: F401 -- fixtures
     SPOT, _area, _no_visible_jlinks, _own_flash_backup_store, _real, _write_session_of_a_test_double,
     bench, blj, blt, pytestmark)
 from tests.scripts.test_board_repeat_judge import BACK, CHECK, FREE, GOOD, HALT, HOLD, WRITE
-from tests.scripts.test_board_repeat_test import FLASH, _bench, _clean, _run, brt  # noqa: F401
+from tests.scripts.test_board_repeat_test import FLASH, _bench, _clean, _flash_case, _run, brt  # noqa: F401
 
+brj = sys.modules[brt.judge.__module__]  # board_repeat_judge.py
 HELD = {"state": "held", "tries": 1}
-SILENT = {"state": "not-held", "reason": "no-answer", "tries": 0, "startedByList": False}
+SILENT = {"state": "not-held", "reason": "no-answer", "tries": 0, "startedByList": False, "released": None}
+#: No core answers after the reset. Right only when the boot list starts none there.
+QUIET = {"released": None, "silentAfterReset": True, "startedByList": False}
+LEFT, NOT_HELD = "flash.other-core-left-halted", "flash.other-core-not-held"
 
 
 def _names(sessions):
@@ -64,20 +69,127 @@ def test_a_stopped_flash_checks_and_frees_the_core_and_that_is_no_repeat():
         assert blj.flash_retries(envelope, "ok") == repeats
 
 
+# ── what the list of sessions shows, and what tan must say ──────────────────
+
+
+def _envelope(sessions, *entries, warned=0):
+    return {"issues": [{"code": LEFT, "severity": "warning", "message": ""}] * warned, "data": {
+        "connection": {"cause": None, "attempts": sessions},
+        "entries": [{"id": f"e{n}", "status": "ok", "jlink": {"reset": "pin-reset", **e}}
+                    for n, e in enumerate(entries)]}}
+
+
+BEFORE, ONE = GOOD[:4], {"otherCore": HELD}
+AGAIN = [*BEFORE, WRITE, HALT, CHECK, WRITE, BACK, CHECK]
+BAD_CHECK = {**CHECK, "outcome": "failed", "returncode": 1}
+
+
+@pytest.mark.parametrize("sessions, entries, held", [
+    (GOOD, [ONE], True), ([*GOOD, FREE, CHECK], [ONE], True),
+    ([CHECK, HOLD, FREE, *GOOD], [ONE], True),  # the core ran while the user typed the answer
+    (AGAIN, [{**ONE, "oldDataRetry": {}}], True), (GOOD * 2, [ONE, ONE], True),
+    ([*[CHECK] * 3, HALT, WRITE, BACK, *GOOD], [{"otherCore": SILENT}, ONE], True),
+    ([CHECK, HALT, CHECK, WRITE, HOLD, BACK, CHECK], [ONE], False),  # the halt after the write
+    ([CHECK, CHECK, HOLD, HALT, WRITE, BACK, CHECK], [ONE], False),  # no check after the halt
+    ([*GOOD[:3], BAD_CHECK, *GOOD[4:]], [ONE], False),
+    ([*BEFORE, HOLD, *GOOD[4:]], [ONE], False), ([*BEFORE, FREE, *GOOD[4:]], [ONE], False),
+    ([CHECK, HOLD, FREE, CHECK, WRITE, BACK, CHECK], [ONE], False),
+    ([s for s in GOOD if s is not HOLD], [ONE], False),
+    # Two writes: the second one needs a check of its own, and each entry a halt of its own.
+    ([*BEFORE, WRITE, HALT, WRITE, BACK, CHECK], [{**ONE, "oldDataRetry": {}}], False),
+    ([*GOOD, HALT, CHECK, WRITE, BACK, CHECK], [ONE, ONE], False),
+    (AGAIN, [ONE], False)])  # more writes than the entries have
+def test_the_core_is_held_at_each_write_session(sessions, entries, held):
+    assert (brj.order_problem(_envelope(sessions, *entries)) is None) is held
+
+
+@pytest.mark.parametrize("sessions, entries", [
+    (GOOD, [{**ONE, "oldDataRetry": {}}]), (GOOD, [ONE, ONE]), ([s for s in GOOD if s is not WRITE], [ONE]),
+    ([], [ONE]), (None, [ONE])])
+def test_a_list_without_all_writes_is_not_known_and_so_no_pass(sessions, entries):
+    entries = [{**e, "otherCore": {**HELD, "released": True}} for e in entries]
+    envelope = _envelope(sessions, *entries)
+    assert brj.order_problem(envelope) is None and brj.end_problem(envelope) is None
+    assert brt.hidden_retries("flash", envelope) is None
+    # What tan says without the list is judged all the same.
+    assert brj.end_problem(_envelope(sessions, *entries[:-1], ONE)) == brj.NOT_SAID
+
+
+RUNS_AGAIN, STAYS = {**HELD, "released": True}, {**HELD, "released": False, "leftHalted": "no-reset"}
+NO_RESET = {"reset": "not-sent"}
+
+
+@pytest.mark.parametrize("sessions, entry, warned, good", [
+    (GOOD, {"otherCore": RUNS_AGAIN}, 0, True), ([*GOOD, FREE, CHECK], {"otherCore": RUNS_AGAIN}, 0, True),
+    ([*GOOD[:-1], CHECK, FREE], {**NO_RESET, "otherCore": RUNS_AGAIN}, 0, True),
+    ([*GOOD, CHECK, CHECK], {"otherCore": {**HELD, **QUIET}}, 0, True),
+    (GOOD[:-1], {**NO_RESET, "otherCore": STAYS}, 1, True),
+    (GOOD[:-1], {**NO_RESET, "otherCore": STAYS}, 0, False),
+    # None of the three, or two of them.
+    (GOOD, {"otherCore": HELD}, 0, False), (GOOD, {"otherCore": {**HELD, "released": None}}, 0, False),
+    (GOOD, {"otherCore": {**HELD, "released": False, "stayedHalted": True}}, 0, False),
+    (GOOD, {"otherCore": {**STAYS, "released": True}}, 1, False),
+    (GOOD, {"otherCore": {**HELD, **QUIET, "released": True}}, 0, False),
+    (GOOD, {"otherCore": {**HELD, "released": "yes"}}, 0, False),
+    (GOOD, {"otherCore": {"state": "held", "tries": 0}}, 0, False), (GOOD, {}, 0, False),
+    # The list starts a program there, or tan does not know it.
+    *((GOOD, {"otherCore": {**HELD, **QUIET, "startedByList": word}}, 0, False) for word in (True, None)),
+    (GOOD, {"otherCore": {**HELD, "released": None, "silentAfterReset": True}}, 0, False),
+    # `released`, but no session shows it.
+    (GOOD[:-1], {"otherCore": RUNS_AGAIN}, 0, False), (GOOD, {**NO_RESET, "otherCore": RUNS_AGAIN}, 0, False)])
+def test_tan_says_what_became_of_the_core(sessions, entry, warned, good):
+    assert (brj.end_problem(_envelope(sessions, entry, warned=warned)) is None) is good
+
+
+def test_each_entry_needs_its_own_warning():
+    entries = [{**NO_RESET, "otherCore": STAYS}] * 2
+    assert brj.end_problem(_envelope(GOOD[:-1] * 2, *entries, warned=2)) is None
+    assert brj.end_problem(_envelope(GOOD[:-1] * 2, *entries, warned=1)) == brj.NOT_SAID
+
+
+def test_only_the_first_flash_may_replace_a_list_that_starts_a_program_there():
+    """`startedByList` is about the list before the flash."""
+    envelope = _envelope([*GOOD, CHECK, CHECK], {"otherCore": {**HELD, **QUIET, "startedByList": True}})
+    assert brj.end_problem(envelope, first=True) is None and brj.end_problem(envelope) == brj.NOT_SAID
+
+
+@pytest.mark.parametrize("sessions, core, warned, before, good", [
+    ([*BEFORE, FREE], {"released": True}, 0, False, True),
+    (BEFORE, {"leftHalted": "halted-before-tan"}, 1, False, True),
+    (BEFORE, {"leftHalted": "halted-by-earlier-tan"}, 1, True, True),
+    (BEFORE, {"leftHalted": "halted-by-earlier-tan"}, 1, False, False),
+    (BEFORE, {"leftHalted": "halted-by-earlier-tan"}, 0, True, False),
+    (BEFORE, {"leftHalted": "no-reset"}, 1, True, False), (BEFORE, {"released": None}, 0, True, False),
+    (BEFORE, {"released": True}, 0, False, False), ([*BEFORE, FREE, HOLD], {"released": True}, 0, False, False)])
+def test_a_stop_gives_the_core_back_or_says_who_halted_it(sessions, core, warned, before, good):
+    """`before`: the flash before it in this run left the core halted."""
+    envelope = _envelope(sessions, {"reset": None, "otherCore": {"state": None, "tries": 1, **core}}, warned=warned)
+    problem, halted = blj.other_core_problem(envelope, False, False, before)
+    assert (problem is None) is good and halted is ("leftHalted" in core)
+
+
+@pytest.mark.parametrize("sessions, fits", [(GOOD, True), ([s for s in GOOD if s is not HOLD], False)])
+def test_a_judged_flash_has_the_right_order(tmp_path, sessions, fits):
+    """The boot list test judges the end of the flash itself (`may_stay`), but not the order."""
+    envelope, image, _held = _flash_case(tmp_path)
+    envelope["data"]["connection"]["attempts"] = sessions
+    envelope["data"]["entries"][0]["jlink"]["otherCore"].update(released=None)
+    for may_stay, reason in ((True, "" if fits else brj.NO_ORDER), (False, brj.NOT_SAID if fits else brj.NO_ORDER)):
+        assert brt.judge("flash", 0, envelope, image, {1: "x"}, may_stay=may_stay)[1] == reason
+
+
 # ── the board repeat test ───────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize("case, shown", [
     ({}, "held: 4"),
     ({"otherCore": SILENT, "sessions": _names([CHECK] * 3 + [HALT, WRITE, BACK])},
-     "no core answered, and no program for it: 4")])
+     "no core answered, and no program for it: 4"),
+    ({"otherCore": QUIET, "sessions": _names([*GOOD, CHECK, CHECK])}, "held: 4")])
 def test_the_usual_boards_pass(tmp_path, case, shown):
     code, record, text = _run(_bench(tmp_path, flash=case), *FLASH)
     assert code == 3 and record["reasons"] == [], text
     assert f"| The other Cortex-M55 during a flash | {shown} |" in text and "| flash | 3 of 3" in text
-
-
-LEFT, NOT_HELD = "flash.other-core-left-halted", "flash.other-core-not-held"
 
 
 @pytest.mark.parametrize("case, why", [
@@ -93,6 +205,16 @@ LEFT, NOT_HELD = "flash.other-core-left-halted", "flash.other-core-not-held"
     ({"otherCore": {**SILENT, "startedByList": None}}, "tan did not hold the other"),
     ({"otherCore": {**SILENT, "reason": "another-answer"}}, "tan did not hold the other"),
     ({"set": {"data/entries/0/jlink/otherCore": None}}, "tan did not say whether it held"),
+    ({"otherCore": {"leftHalted": "reset-not-seen", "released": None}},
+     "after the flash the other Cortex-M55 may still be halted"),
+    # Exit code 0, no warning, and `held`.
+    ({"otherCore": {"released": False, "stayedHalted": True}}, "tan did not say how it left"),
+    ({"otherCore": {"released": None}}, "tan did not say how it left"),
+    ({"otherCore": {**QUIET, "startedByList": True}, "sessions": _names([*GOOD, CHECK, CHECK])},
+     "tan did not say how it left"),
+    *(({"sessions": _names(sessions)}, "does not show that the other Cortex-M55 was held") for sessions in (
+        [CHECK, HALT, CHECK, WRITE, HOLD, BACK, CHECK], [CHECK, CHECK, HOLD, HALT, WRITE, BACK, CHECK],
+        [*BEFORE, FREE, *GOOD[4:], CHECK])),
     ({"errors": ["flash.other-core-not-stopped"]}, "tan reported an error")])
 def test_a_core_that_was_not_held_or_stays_halted_fails_the_flash_and_ends_the_stage(tmp_path, case, why):
     code, record, text = _run(_bench(tmp_path, flash2=case), *FLASH)
@@ -196,6 +318,47 @@ def test_a_write_without_the_hold_ends_the_test(bench, words):  # noqa: F811
     code, record, text = bench.run(*_real(bench, "B1"))
     assert code == 1 and "tan did not hold the other Cortex-M55 during the write" in text
     assert record["runs"][-1]["kind"] == "flash" and bench.flashes == 2
+
+
+def _says(number, *, warned=False, without=None, **words):
+    """Flash `number` says this about the other core. `without`: the name of sessions that are not in its list."""
+    def fault(n, envelope):
+        if n != number:
+            return
+        core = envelope["data"]["entries"][0]["jlink"]["otherCore"]
+        core.pop("leftHalted", None)
+        core.update(words)
+        envelope["issues"] = [i for i in envelope["issues"] if i["code"] != LEFT] + warned * [
+            {"code": LEFT, "severity": "warning", "message": ""}]
+        rows = envelope["data"]["connection"]["attempts"]
+        rows[:] = [r for r in rows if r["session"] != without]
+    return fault
+
+
+NOTHING_SAID, NO_FREE = {"released": None, "stayedHalted": True}, "other core release"
+
+
+@pytest.mark.parametrize("group, fault, why", [
+    # After `--no-reset`, in a flash of the preparation and in a counted one.
+    ("B1", _says(1, **NOTHING_SAID), "tan did not say how it left"),
+    ("B1", _says(2, **NOTHING_SAID), "tan did not say how it left"),
+    ("B1", _says(2, released=True), "does not show that the other Cortex-M55 runs again"),
+    # The first flash of B3 stops before its write, and no flash came before it.
+    ("B3", _says(1, without=NO_FREE, **NOTHING_SAID), "tan did not say how it left"),
+    ("B3", _says(1, without=NO_FREE, warned=True, leftHalted="halted-by-earlier-tan", **NOTHING_SAID),
+     "but the flash before had not"),
+    ("B2", _says(2, released=None, silentAfterReset=True, startedByList=False), "the list starts a program on it")])
+def test_tan_leaves_the_core_in_another_state_than_it_says(bench, group, fault, why):  # noqa: F811
+    bench.fault = fault
+    code, _record, text = bench.run(*_real(bench, group))
+    assert code == 1 and why in text and bench.holds() == bench.content, text
+
+
+def test_a_write_without_a_halt_in_the_list_ends_the_test(bench):  # noqa: F811
+    bench.fault = _says(2, warned=True, without="other core halt", leftHalted="no-reset", released=False)
+    code, record, text = bench.run(*_real(bench, "B1"))
+    assert code == 1 and "does not show that the other Cortex-M55 was held" in text and bench.flashes == 2
+    assert record["runs"][-1]["kind"] == "flash"
 
 
 def test_the_model_of_the_port_is_the_one_of_the_recordings(bench):  # noqa: F811

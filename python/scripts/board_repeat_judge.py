@@ -312,6 +312,112 @@ def held_problem(jlink: dict[str, Any], listed: tuple[bool | None, ...] = (False
             "tan did not say whether it held the other Cortex-M55 during the write")
 
 
+NO_ORDER = "the list of sessions does not show that the other Cortex-M55 was held at each write"
+NOT_SAID = "tan did not say how it left the other Cortex-M55"
+
+
+@dataclass
+class _Part:
+    """The sessions of one entry in `data.connection.attempts`."""
+
+    jlink: dict[str, Any]
+    before: list[list[dict[str, Any]]]  # for each write session, all those before it in this entry
+    after: list[dict[str, Any]]  # since the last write session; without one, all of them
+
+
+def _blocks(envelope: Any) -> list[dict[str, Any]]:
+    return [_dict(e.get("jlink")) for e in entries_of(envelope) or [] if e.get("status") != "skipped"]
+
+
+def _parts(envelope: Any, wrote: bool) -> list[_Part] | str | None:
+    """The list names no entry, but each one writes once, or twice when tan had to read the old data again.
+    `None`: it has less write sessions than that, or there is no list. Then `hidden_retries` is not known, and that
+    is no pass. A text: what is wrong when it has more."""
+    connection = _dict(_dict(_dict(envelope).get("data")).get("connection"))
+    rows = [{"outcome": None, **row} for row in _rows(connection.get("attempts")) or []]
+    blocks = _blocks(envelope)
+    writes = [n for n, row in enumerate(rows) if row.get("kind") == "mram-write"]
+    counts = [1 + ("oldDataRetry" in block) if wrote else 0 for block in blocks]
+    if sum(counts) < len(writes):
+        return NO_ORDER
+    if not wrote and len(blocks) > 1:
+        return NOT_SAID
+    if sum(counts) > len(writes):
+        return None
+    out, start = [], 0
+    for block, count in zip(blocks, counts):
+        own, writes = writes[:count], writes[count:]
+        after = rows[own[-1] + 1 if own else 0 : writes[0] if writes else len(rows)]
+        if writes:  # the next entry begins at its check before the halt, at the latest at the halt
+            after = after[: next((n for n, row in enumerate(after) if row.get("session") == OTHER_HALT), None)]
+        out.append(_Part(block, [rows[start:at] for at in own], after))
+        start = own[-1] + 1 if own else 0
+    return out
+
+
+def _since_halt(rows: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """The sessions after the last halt of the other Cortex-M55. `None`: there is none, or a release after it."""
+    marks = [n for n, row in enumerate(rows) if row.get("session") in (OTHER_HALT, OTHER_RELEASE)]
+    return rows[marks[-1] + 1 :] if marks and rows[marks[-1]]["session"] == OTHER_HALT else None
+
+
+def _has(rows: list[dict[str, Any]], session: str) -> bool:
+    return any(row.get("session") == session and _good(row) for row in rows)
+
+
+def order_problem(envelope: Any) -> str | None:
+    """Why the list of sessions does not show that the other Cortex-M55 was held at each write, or `None`. Before
+    each write session: the halt, then a good check, and no halt or release after that check. For a list that is
+    not whole see `_parts`."""
+    parts = _parts(envelope, True)
+    if isinstance(parts, str):
+        return parts
+    for part in parts or ():
+        last = 0
+        for rows in part.before if _dict(part.jlink.get("otherCore")).get("state") == "held" else ():
+            since = _since_halt(rows)
+            if since is None or not _has(since, OTHER_CHECK) or not _has(rows[last:], OTHER_CHECK):
+                return NO_ORDER
+            last = len(rows) + 1
+    return None
+
+
+def left_halted(envelope: Any) -> list[Any]:
+    """Why the other Cortex-M55 is halted, or may be, for each entry where tan says so."""
+    cores = [_dict(_dict(e.get("jlink")).get("otherCore")) for e in entries_of(envelope) or []]
+    return [c["leftHalted"] for c in cores if c.get("leftHalted") is not None]
+
+
+def end_problem(envelope: Any, wrote: bool = True, first: bool = False) -> str | None:
+    """Why tan's words do not show what became of a core that it has halted, or `None`. For each entry exactly
+    one is right: it runs again, nothing starts it, or it stays halted and a warning says so.
+
+    `startedByList` is about the boot list before this flash. `first`: another flash than those of this test
+    wrote that list, so it says nothing about the new one."""
+    warned = issue_codes(envelope).count("flash.other-core-left-halted")
+    parts = _parts(envelope, wrote)
+    if isinstance(parts, str) or warned < len(left_halted(envelope)):
+        return parts if isinstance(parts, str) else NOT_SAID
+    for n, jlink in enumerate(_blocks(envelope)):
+        core = _dict(jlink.get("otherCore"))
+        freed, silent = core.get("released") is True, core.get("silentAfterReset") is True
+        left = core.get("leftHalted") is not None
+        if core.get("tries") == 0 and core.get("state") != "held" and not (freed or silent or left):
+            continue
+        if freed + silent + left != 1 or silent and not first and core.get("startedByList") is not False:
+            return NOT_SAID
+        if not freed or parts is None:
+            continue
+        after = parts[n].after
+        if jlink.get("reset") in ("pin-reset", "booted", "unconfirmed"):
+            shown = _has(after, OTHER_CHECK)
+        else:  # without a reset only a release lets it go on
+            shown = _has(after, OTHER_RELEASE) and _since_halt(after) is None
+        if not shown:
+            return "the list of sessions does not show that the other Cortex-M55 runs again"
+    return None
+
+
 def second_reads(envelope: Any) -> int | None:
     """How often tan read the board a second time after a write, with the core halted, because the first
     read showed other data or a core in lockup (`haltedRead`), or `None` when that is not known. The
@@ -559,9 +665,10 @@ def _judge_ram(envelope: Any, image: RamImage, other: str) -> str | None:
 def judge(kind: str, returncode: int, envelope: Any, image: Image | RamImage | None = None,
           previous: dict[int, str] | None = None, other: str = "",
           resets: tuple[str, ...] = ("pin-reset", "booted"), listed: tuple[bool | None, ...] = (False,),
-          ) -> tuple[str, str, dict[int, str]]:
+          may_stay: bool = False) -> tuple[str, str, dict[int, str]]:
     """`(result, reason, what the flash now holds)` for a run that ended by itself. `resets`: what
-    tan may say about the reset after a flash. `listed`: see `held_problem`."""
+    tan may say about the reset after a flash. `listed`: see `held_problem`. `may_stay`: the other
+    Cortex-M55 may stay halted after this flash, and the caller judges that."""
     if envelope is None:
         return FAILED, "tan printed no JSON result", {}
     if envelope.get("command") != ("probe" if kind == "connections" else "flash"):
@@ -588,7 +695,14 @@ def judge(kind: str, returncode: int, envelope: Any, image: Image | RamImage | N
         return (OK, "", {}) if problem is None else (FAILED, problem, {})
     if kind != "flash" or not isinstance(image, Image):
         return FAILED, "the image is not known", {}
-    return _judge_flash(entries_of(envelope) or [], image, previous or {}, resets, listed)
+    found = _judge_flash(entries_of(envelope) or [], image, previous or {}, resets, listed)
+    if found[0] != OK:
+        return found
+    problem = order_problem(envelope)
+    if problem is None and not may_stay:
+        problem = (FAIL_CODES["flash.other-core-left-halted"] if left_halted(envelope)
+                   else end_problem(envelope, first=not previous))
+    return found if problem is None else (FAILED, problem, found[2])
 
 
 def _judge_flash(entries: list[dict[str, Any]], image: Image, previous: dict[int, str],

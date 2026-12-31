@@ -5,8 +5,10 @@ Everything here waits for a measurement, or was measured only in part. A new rec
 the recorded outputs of the tests, and no other code.
 
 Measured with J-Link V10.16 on the M55-HP of an E1M-AEN803: READ (273 sessions, 1.40 s on average), HOLD (121,
-2.39 s) and RELEASE (118, 1.33 s), all with the expected verdict and without a reset. Not measured: a port that
-does not answer, V9.74, the M55-HE through this path, and a held core across a reset or a real write."""
+2.39 s) and RELEASE (118, 1.33 s), all with the expected verdict and without a reset. In a later round the core
+stayed held in 25 of 25 tries, also after sessions with `connect` to the M55-HE. In 5 of them it had a running
+watchdog, which stands still while the core is held. Not measured: a port that does not answer, V9.74, the M55-HE
+through this path, and anything after a real write to the flash memory."""
 from __future__ import annotations
 
 from enum import StrEnum
@@ -52,12 +54,14 @@ GOES_ON = frozenset({Port.SILENT, Port.ANOTHER})
 
 # ── M3: the end of a good write ─────────────────────────────────────────────
 
-# Nobody has measured yet whether J-Link's pin reset (`RSetType 2`, `r`) starts a core that DHCSR holds, so no
-# code depends on it: tan reads the port once after the reset (`other_core_plan.at_end`). M3 also has to show
-# that this READ does not come before the core answers again.
+# Measured without a write, on the same module: a held M55-HP runs again after J-Link's reset (`RSetType 2`, `r`;
+# 10 of 10) and after the pin reset of `tan reset` (5 of 5). The first READ began 0.17 to 0.51 s after the reset
+# session, and the core always answered. No code depends on this: tan reads the port after the reset
+# (`other_core_plan.at_end`), because another module or a real write can differ.
 
 #: Bit 25 of DHCSR, S_RESET_ST: the core was reset since DHCSR was read the last time. Only with this mark does
 #: tan believe that the reset after the write reached the core, and only then may it release it or say that it
-#: runs. MEASURE IN M3, BEFORE THE MERGE: J-Link's write and reset session, or the compare after it, may read
-#: DHCSR of this core too and so clear the mark. Then every good write would end with a warning.
+#: runs. The first READ after the reset had it in 15 of 15 resets (0x03150000), the next one not any more. A
+#: compare session with `connect` to the M55-HE in between did not clear it (6 of 6). NOT MEASURED YET AFTER A
+#: REAL WRITE: if the write session read DHCSR of this core, every good write would end with a warning.
 RESET_MARK = dhcsr.S_RESET_ST

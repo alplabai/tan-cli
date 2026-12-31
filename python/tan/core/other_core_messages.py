@@ -11,11 +11,10 @@ from tan.core.other_core_plan import RESET_IS_SAFE, Why
 _CAN_RESTART = "A program on it can run or start during the write, and restart the chip in the middle of it."
 _KEEP = "Keep the board switched on and do not reset it"
 _AGAIN = "run the same command again"
-#: Never while a write of the board can be half done. M3 has to show whether the reset starts a halted core
-#: (`other_core_board`): then the last two sentences go.
+#: Never while a write of the board can be half done. Measured in `other_core_board`, on one module.
 RESET = (
-    "`tan reset` restarts the board. tan has not yet proven that this also starts a halted core. If its program "
-    "does not run after that, switch the board's power off and on.")
+    "`tan reset` restarts the board, and the halted core too: tested on an E1M-AEN803, not on other modules. If its "
+    "program does not run after that, switch the board's power off and on.")
 #: The way out for a core that an earlier tan left halted, by the same rule.
 FLASH_OR_RESET = f"A good flash with its reset ends that. {RESET}"
 #: The way out for a core that was halted before tan came, by the same rule.

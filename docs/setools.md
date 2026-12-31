@@ -775,7 +775,7 @@ After the write:
 
 | How it ended | The other core |
 |---|---|
-| A good write with the reset | Nobody has measured yet whether the reset starts a halted core, so tan does one `other core check` after it. The next table has the four answers. |
+| A good write with the reset | The reset starts the halted core on an E1M-AEN803 (10 of 10 resets by J-Link). That was measured without a write before it, and on no other module, so tan does one `other core check` after the reset. The next table has the four answers. |
 | The same, but the check gives no clear answer, or a signal ended the flash before it | It may still be halted, and tan says so: `released` is `null`, and the note stays. |
 | The same, but no core answers, and the new boot list starts no program on that core | This is what tan expects. It checks until three checks agree, says it in one line of text and gives no warning: `released` is `null`, `silentAfterReset` is `true`. The note stays, but it blocks nothing. Any other answer counts only when it has the mark of a reset. While an earlier flash of this board is open, tan warns as in the row above. |
 | The same, but another chip answers | The board or its connection changed. tan says so and does not advise a reset: `leftHalted` is `another-chip`. |
@@ -802,11 +802,14 @@ core without it is still in the middle of its old program, and the flash memory 
 When J-Link reset the board on its own in the write session, the mark can be from that reset, which came before
 the end of the write. Then it proves nothing, and tan does as without the mark.
 
-A read of DHCSR clears the mark. Whether J-Link's own write and reset session clears it too is not measured yet.
+A read of DHCSR clears the mark. On an E1M-AEN803 with J-Link V10.16, the first check after a reset had it in 15 of
+15 resets, and the next check had not. A session that compares the flash memory in between did not clear it (6 of 6).
+All this is not measured after a flash write yet: if the write session clears the mark, a good flash ends with the
+warning of the second or fourth row.
 
-`tan reset` restarts the board, but tan has not yet proven that this also starts a halted core. If its program does
-not run after that, switch the board's power off and on. Do neither while a flash of the board may be incomplete:
-tan then says to keep the board switched on. While J-Link may still run, tan advises neither.
+`tan reset` restarts the board, and the halted core too. That was measured on an E1M-AEN803 (5 of 5), not on other
+modules. If its program does not run after that, switch the board's power off and on. Do neither while a flash of
+the board may be incomplete: tan then says to keep the board switched on. While J-Link may still run, tan advises neither.
 
 - `flash.other-core-left-halted` says that the core stays halted, or may, and why.
 - While tan waits for an answer that you type, the other core runs, unless it was halted before this command. After
@@ -815,9 +818,15 @@ tan then says to keep the board switched on. While J-Link may still run, tan adv
   usual, with the check after the reset. Any other Ctrl-C, SIGTERM or SIGHUP, and an error inside tan, end the
   flash. When this command has halted the core and has written nothing since then, tan first lets the core go on. In
   every other case it starts no session for that, and the message says that the core may still be halted.
-- tan cannot give the core back after SIGKILL, a second signal while it does so, or a loss of power, when the
-  probe or the board changed, when a J-Link may still use the probe, or when the release itself fails. Then the
-  message or the note says that the core may still be halted.
+- tan does not give the core back, or not surely, in these cases. The message, or the note on this computer, then
+  says that the core may still be halted:
+  - SIGKILL or a loss of power;
+  - a signal while tan gives the core back. At the normal end of an entry the first Ctrl-C, SIGTERM or SIGHUP is
+    enough. After a signal that ended the flash before its write, it is the second one. tan does not try again;
+  - SIGQUIT while no J-Link session runs. tan then ends without a message;
+  - on Windows also Ctrl-Break while no J-Link session runs, a closed window, and an end by the Task Manager. This
+    follows from the code and is not tested on Windows;
+  - the probe or the board changed, a J-Link may still use the probe, or the release itself fails.
 - Before it halts the core, tan leaves a note on this computer, so that the next tan command with this probe says
   it, also after SIGKILL. A release, or a flash after which the core runs, removes it. After `tan reset` the note
   stays, but tan does not say it any more and it blocks nothing. That is so with `--confirm-console` too, because
@@ -857,8 +866,8 @@ tan then says to keep the board switched on. While J-Link may still run, tan adv
   watchdog of the old program" above), or when it belongs to a core that is not halted. When tan did not
   hold the M55-HP, and the boot list on the board has a program that this core runs in place from the
   sectors of the write, tan warns (`flash.hp-runs-from-write`; `jlink.runsFromTheWrite` has the names). tan
-  does not switch off the watchdog of the other Cortex-M55. That it stands still while tan holds that
-  core is not measured yet.
+  does not switch off the watchdog of the other Cortex-M55. It stands still while tan holds that
+  core: measured on the M55-HP of an E1M-AEN803 (5 of 5), not during a flash write yet, and on no other module.
 - **Some things still end J-Link in the middle of a write**; see "[When tan is stopped during a
   write](#when-tan-is-stopped-during-a-write)".
 - **J-Link V9.74 goes on after a failed halt.** When `h` fails, V10.16 ends the script there, but
