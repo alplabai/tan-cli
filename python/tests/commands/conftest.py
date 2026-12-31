@@ -47,6 +47,10 @@ def _boards_without_the_port_of_the_other_core(request, monkeypatch):
     """tan-cli#1825: the simulated boards of these tests have one core. `test_flash_other_core*` have two."""
     if not request.module.__name__.rpartition(".")[2].startswith("test_flash_other_core"):
         monkeypatch.setattr(flash_other_core, "has_ports", lambda _ctx: False)
+        return
+    # Those end tan in the middle of a session. On macOS the next command then looks at the names of all programs,
+    # and another test can run a `JLinkExe` at that moment.
+    monkeypatch.setattr(jlink_running, "running", lambda _exe=None: False)
 
 
 class _FakeProcess:

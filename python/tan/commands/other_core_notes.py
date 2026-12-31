@@ -2,7 +2,8 @@
 """The note that tan halts the other M55 of a board (tan-cli#1825), beside those of `jlink_notes`.
 
 It is there before HOLD, so also when tan is killed, and goes only when tan has seen that the core goes on. The
-next tan command with this probe says it. It is about the probe: tan cannot know whether another board is
+next tan command with this probe says it, also when it stops before its first J-Link, but not while another tan
+uses the probe: then the note can be of that one. It is about the probe: tan cannot know whether another board is
 connected to it now. So it stops no write and no reset, and only DHCSR says whether the core is halted. It
 stops only a `tan probe` that would connect to the halted core (`refuses`)."""
 from __future__ import annotations

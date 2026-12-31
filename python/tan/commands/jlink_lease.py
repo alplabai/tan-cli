@@ -137,6 +137,7 @@ class Lease:
             locks.close()
             raise
         if refused is not None:
+            other_core_notes.say(names)  # also for `tan reset`, which does not reach the board now
             locks.close()
             return refused
         self._key = key

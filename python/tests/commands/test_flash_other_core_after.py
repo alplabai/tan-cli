@@ -13,8 +13,10 @@ import pytest
 from typer.testing import CliRunner
 
 from tan.cli import app
-from tan.commands import flash_cmd, flash_stopped, jlink_notes, other_core_notes
+from tan.commands import flash_cmd, flash_sector_guard, flash_stopped, jlink_detached, jlink_lease
+from tan.commands import jlink_notes, other_core_notes
 from tan.commands.flash_options import OldDataAnswer
+from tan.core import flash_backup as backup
 from tan.core.other_core_messages import RESET as ADVICE
 from tan.core.ram_run import HE_AP_ADDR, HP_AP_ADDR
 from tests.commands import jlink_double
@@ -30,7 +32,7 @@ from tests.commands.test_flash_other_core import (
 )
 from tests.commands.test_flash_probe_selection import A, C, _probes
 from tests.commands.test_flash_reset_fallback import CONNECT, MARK
-from tests.commands.test_flash_sector_guard import _codes, _issue, _jlink, _message
+from tests.commands.test_flash_sector_guard import Says, _codes, _issue, _jlink, _message
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
 
@@ -334,6 +336,8 @@ def test_a_signal_during_the_release(tmp_path, monkeypatch, name, pipe):
 def test_after_sigkill_the_next_command_says_it(tmp_path, monkeypatch, capsys, when, halted_before):
     """The killed tan is a copy of this process, so it has the stand-ins of the fixtures too: a new Python
     program would not, and could start a real J-Link."""
+    # The stand-in is a Linux program, so on macOS tan takes it for a wrapper. That is the next test.
+    monkeypatch.setattr(jlink_detached, "is_jlink_itself", lambda _exe: True)
     fake = TwoCores(monkeypatch)
     if halted_before:
         fake.chip.status[HP.address] = HALTED
@@ -355,12 +359,71 @@ def test_after_sigkill_the_next_command_says_it(tmp_path, monkeypatch, capsys, w
     fake = _next(monkeypatch, fake)
     fake.chip.status[HP.address] = 0x00130003
     out = _he(tmp_path, monkeypatch, probe_kwargs={"old_data": KEPT})
-    assert EARLIER in capsys.readouterr().err
-    assert out[0] == 0, _message(out)
+    said = capsys.readouterr().err
+    assert EARLIER in said, (_codes(out), _message(out))
+    assert out[0] == 0, (_codes(out), _message(out), said)
     assert not fake.halted and _notes() == []
 
 
+@pytest.mark.parametrize("runs", [True, False], ids=["J-Link still runs", "a wrapper"])
+def test_a_flash_that_stops_before_its_first_session_says_it_too(tmp_path, monkeypatch, capsys, runs):
+    """tan was killed during the write. Its J-Link still runs, or a wrapper had started it, and then tan cannot see
+    whether it runs and asks. With the answer, the same command repairs the board and starts the core."""
+    monkeypatch.setattr(flash_sector_guard, "is_wrapper", lambda _exe: not runs)
+    fake = TwoCores(monkeypatch)
+
+    def before(name, *_a):
+        if fake.log[-1] == "write":
+            raise _Ended
+
+    fake.before = before
+    with pytest.raises(_Ended):
+        _he(tmp_path, monkeypatch)
+    (note,) = _notes()
+    fake = _next(monkeypatch, fake)
+    capsys.readouterr()
+    with monkeypatch.context() as patch:
+        if runs:
+            patch.setattr(jlink_detached, "session_runs", lambda _folder: jlink_detached.Runs.YES)
+        out = _he(tmp_path, monkeypatch, probe_kwargs={"old_data": KEPT})
+    said = capsys.readouterr().err
+    assert out[0] == 1 and _codes(out) == ["flash.jlink-still-running"] and fake.log == []
+    assert said.count(EARLIER) == 1 and "tan reset" not in said  # the write can be half done
+    assert ("was started by a script (JLinkExe), so tan cannot see" in _message(out)) is not runs
+    assert _notes() == [note] and _refused()
+    fake.chip.status[HP.address] = HALTED
+    out = _he(tmp_path, monkeypatch, probe_kwargs={"old_data": Says("keep")})
+    assert EARLIER in capsys.readouterr().err  # the next one says it again
+    assert out[0] == 0 and not fake.halted and _notes() == [], _message(out)
+
+
+def test_a_flash_beside_another_tan_does_not_say_it(tmp_path, monkeypatch, capsys):
+    """The note can be of the tan that works now."""
+    _next(monkeypatch, TwoCores(monkeypatch))
+    other_core_notes.halted((None, None), "m55_hp")
+    other_core_notes._own.clear()
+    with backup.probe_lock(backup.default_store(os.environ), None, None, jlink_lease.me(backup.FLASH)) as held:
+        out = _he(tmp_path, monkeypatch)
+    assert held and _codes(out) == ["flash.probe-busy"] and EARLIER not in capsys.readouterr().err
+    assert len(_notes()) == 1 and _refused()
+
+
 # ── `tan reset` and `tan probe` ─────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("command", ["reset", "probe"])
+def test_a_command_that_stops_for_an_earlier_jlink_says_it_too(tools, monkeypatch, capsys, command):
+    _held()
+    monkeypatch.setattr(jlink_notes, "still_run", lambda *_a: "An earlier J-Link still runs.")
+    fake = (reset if command == "reset" else probe).FakeJlink(monkeypatch)
+    if command == "reset":
+        done = CliRunner().invoke(app, ["reset", "--probe-usb-path", "3-4.2", "--project", str(tools)])
+        rc, said = done.exit_code, done.output
+    else:
+        rc = probe._run(tools, "read", "0x80010000", "4", core="m55_he")[0]
+        said = capsys.readouterr().err
+    assert rc != 0 and said.count(EARLIER) == 1 and not fake.scripts
+    assert [n.reset_sent for n in _notes()] == [False] and _refused()
 
 
 @pytest.fixture
