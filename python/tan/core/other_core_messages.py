@@ -13,7 +13,7 @@ _KEEP = "Keep the board switched on and do not reset it"
 _AGAIN = "run the same command again"
 #: Never while a write of the board can be half done. Measured in `other_core_board`, on one module.
 RESET = (
-    "`tan reset` restarts the board, and the halted core too: tested on an E1M-AEN803, not on other modules. If its "
+    "`tan reset` restarts the board, and the halted core too: tested with an Ensemble E8, not with other chips. If its "
     "program does not run after that, switch the board's power off and on.")
 #: The way out for a core that an earlier tan left halted, by the same rule.
 FLASH_OR_RESET = f"A good flash with its reset ends that. {RESET}"
