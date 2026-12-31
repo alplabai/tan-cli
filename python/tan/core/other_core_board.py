@@ -2,8 +2,11 @@
 """What tan takes from the board tests about the other M55 (tan-cli#1825). Pure.
 
 Everything here waits for a measurement, or was measured only in part. A new recording changes this file and
-the recorded outputs of the tests, and no other code. READ was measured with J-Link V10.16 on an E1M-AEN803:
-1.32 s, no reset. HOLD, RELEASE and V9.74 were not."""
+the recorded outputs of the tests, and no other code.
+
+Measured with J-Link V10.16 on the M55-HP of an E1M-AEN803: READ (273 sessions, 1.40 s on average), HOLD (121,
+2.39 s) and RELEASE (118, 1.33 s), all with the expected verdict and without a reset. Not measured: a port that
+does not answer, V9.74, the M55-HE through this path, and a held core across a reset or a real write."""
 from __future__ import annotations
 
 from enum import StrEnum

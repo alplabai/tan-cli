@@ -726,7 +726,9 @@ error.
 J-Link halts one Cortex-M55 for the write (tan-cli#1825). A program on the other one could restart the chip in
 the middle of it, for example with its watchdog. So on an Ensemble E8, `tan flash` and `--raw` also halt the
 other one, through its own debug port, in short J-Link sessions. They send no `connect`, because a `connect` that
-fails resets the board. Only `other core check` was measured on a board so far (J-Link V10.16).
+fails resets the board. The three sessions in the table were measured on the M55-HP of an E1M-AEN803 with J-Link
+V10.16. Not measured yet: J-Link V9.74, the same sessions on the M55-HE, a port that does not answer, and a held
+core during a real write.
 All other sessions of the flash use the J-Link flash device of the write (`jlink_flash_device`). When its name ends
 with the core, for example `_HE`, they can only take that core. **When it names no core, J-Link looks for one again
 in each session**, so it can take the held core and let it go on at the end. Then tan never says `held` and always
@@ -744,10 +746,10 @@ The order is: `other core check`, `other core halt`, the halt check and all read
 `other core halt`, tan writes nothing without it. When the old data had changed and tan writes a second time, it
 repeats only that last check and sends no new `other core halt`. When the J-Link flash device names no core, tan
 learns from the halt check which one J-Link halts (`haltCheck.coreProof.dtcmKb`), so the first two sessions come
-after it. Then the halt check runs once more and must show the same core. All this makes a flash about 6 s longer,
-with the check after the reset: four sessions of 1.32 s, the time of one measured check, and the 1 s inside
-`other core halt`. That leaves out the list of the probes, which tan reads before each of these sessions, and the
-second halt check. The whole time is not measured yet.
+after it. Then the halt check runs once more and must show the same core. All this makes a flash about 7 s longer,
+with the check after the reset: three checks of 1.40 s and one `other core halt` of 2.39 s, the measured averages.
+An `other core release` takes 1.33 s more. That leaves out the list of the probes, which tan reads before each of
+these sessions, and the second halt check. The whole time is not measured yet.
 
 | What the checks find | What tan does |
 |---|---|
