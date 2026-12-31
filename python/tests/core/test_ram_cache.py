@@ -2,8 +2,11 @@
 """tan-cli#1698: the caches are in their reset state before a `tan flash --ram` load."""
 from __future__ import annotations
 
+import ntpath
+import posixpath
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -77,12 +80,14 @@ def test_the_run_uses_no_reset_and_no_forbidden_address():
     assert not {ln.split()[0].lower() for ln in lines} & {"r", "rx", "reset", "rsettype", "loadbin", "erase"}
 
 
-def test_the_files_of_the_gates():
+@pytest.mark.parametrize("path, folder", [(posixpath, "/t x/"), (ntpath, "C:\\t x\\")])
+def test_the_files_of_the_gates(monkeypatch, path, folder):
+    monkeypatch.setattr(ram_cache, "os", SimpleNamespace(path=path))
     assert ram_cache.FILES["cache-vtor.bin"] == bytes(4)
-    lines = ram_cache.run_lines("/t x")
+    lines = ram_cache.run_lines(folder[:-1])
     assert [ln for ln in lines if ln.startswith("verifybin")] == [*lines[:2], lines[-1]] == [
-        'verifybin "/t x/cache-routine.bin" 0x0', 'verifybin "/t x/cache-vtor.bin" 0xE000ED08',
-        'verifybin "/t x/cache-result.bin" 0xD8']
+        f'verifybin "{folder}cache-routine.bin" 0x0', f'verifybin "{folder}cache-vtor.bin" 0xE000ED08',
+        f'verifybin "{folder}cache-result.bin" 0xD8']
     # Before the run the word is 0, and the first gate compares that too.
     assert ram_cache.FILES["cache-routine.bin"][0xD8:] == bytes(4) != ram_cache.FILES["cache-result.bin"]
 
