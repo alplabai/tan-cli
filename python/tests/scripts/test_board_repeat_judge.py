@@ -18,6 +18,9 @@ BAD = {"outcome": "crashed-before-target", "returncode": -11}
 #: The sessions of a flash, with the names that `tan flash` gives them.
 CHIP_ID, HALT, BACK = (_row("read", session=name) for name in ("chip ID check", "halt check", "read-back"))
 WRITE = _row("mram-write", session="MRAM write")
+#: Those at the port of the other Cortex-M55, and all of them in the order of a good flash.
+CHECK, HOLD, FREE = (_row("read", session=f"other core {name}") for name in ("check", "halt", "release"))
+GOOD = [CHECK, HOLD, HALT, CHECK, WRITE, BACK, CHECK]
 
 
 @pytest.mark.parametrize("kind, attempts, expected", [
@@ -280,7 +283,7 @@ def _ram_case() -> tuple[dict, "brt.RamImage"]:
 def test_no_wrong_type_anywhere_crashes_the_reading_or_makes_a_pass(tmp_path, kind):
     envelope, image = _flash_case(tmp_path)[:2] if kind == "flash" else _ram_case()
     envelope["data"]["connection"] = {"cause": None, "attempts": copy.deepcopy(
-        [HALT, WRITE, BACK] if kind == "flash" else [_row("ram-load"), _row("read")])}
+        GOOD if kind == "flash" else [_row("ram-load"), _row("read")])}
     envelope["data"]["entries"][0]["probe"] = {"serial": "1", "usbPath": "3-4"}
     good = 0
     for path in list(_paths(envelope)):

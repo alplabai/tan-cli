@@ -35,7 +35,7 @@ from tests.commands.conftest import (  # noqa: F401 -- fixtures
     _no_visible_jlinks, _own_flash_backup_store, _write_session_of_a_test_double)
 from tests.commands.fake_board import SECTOR, Board
 from tests.commands.flow_d_transcripts import starts
-from tests.commands.test_flash_sector_guard import JLink
+from tests.commands.test_flash_other_core import Resets
 from tests.core import atoc_bytes
 from tests.core.atoc_bytes import DEVICE, Prog, startable
 from tests.core.jlink_pin import honour_pin
@@ -152,8 +152,9 @@ class Bench:
             return save(guard, *args, **kwargs)
 
         monkeypatch.setattr(flash_sector_guard.SectorGuard, "_save", stop_or_save)
-        self.link = JLink(monkeypatch, board=self.board, after=self._banner,
-                          emulators=("600000042",))
+        starts = lambda: "M55_HP" in [e.core for e in blj.table_of(self.holds(), REGION).entries]  # noqa: E731
+        self.link = Resets(
+            monkeypatch, starts, board=self.board, after=self._banner, emulators=("600000042",))
         monkeypatch.setattr(jlink_runner, "spawn", self._probe)
         monkeypatch.setattr(jlink_runner, "_sleep", lambda _s: None)
         monkeypatch.setattr(jlink_notes, "_sleep", lambda _s: None)
@@ -302,6 +303,7 @@ class Bench:
         text, code = result.stdout, result.exit_code
         if args[0] == "reset":
             envelope = json.loads(text)
+            self.link.reset()  # `tan reset` has another way to J-Link
             self._start()
             code = self.reset_fault(envelope) or code
             text = json.dumps(envelope)
@@ -338,6 +340,7 @@ class Bench:
     # -- the script, and the person at the bench --
 
     def power_cycle(self):
+        self.link.reset()
         self.runs_slot = self.crashed = self.runs_hp = self.hp_crashed = False
 
     def run(self, *args, name="out"):

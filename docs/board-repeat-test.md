@@ -209,10 +209,15 @@ A pass needs all of these:
 * Every RAM run printed the name of its own program.
 * Every flash wrote exactly what tan's preview named, was read back in a new J-Link session after
   the reset, matched the image, and differed from the flash before it. The reset was confirmed.
+* tan held the other Cortex-M55 during each write (`jlink.otherCore`), and that core was not left halted. A
+  board without a program for that core also passes when no core answers at its debug port, which tan has to see
+  in three checks. The summary has a line with the number of flashes for each case.
 * At most 3 hidden retries in all runs, at most 1 in the RAM stage and none in the flash stage. A
   hidden retry is a J-Link session that did not end well in a run that succeeded, or that tan or a
   wrapper script repeated by itself. A second read-back with the core halted is one too, also when it
-  is right (`haltedRead` in tan's result); the summary also shows these on a line of their own.
+  is right (`haltedRead` in tan's result); the summary also shows these on a line of their own. The
+  `other core check`, `other core halt` and `other core release` sessions that each flash needs are none: a usual
+  flash has three checks and one halt. Each one more is a hidden retry, also when it ended well.
 * The chip ID, the probe's serial number or USB path, the J-Link version and the probe firmware
   stayed the same.
 * The source of tan and of this script stayed the same until the end. Do not switch branches, pull or
@@ -273,6 +278,8 @@ with the transcripts of the failed run, listed in `results.json`.
 | `failed: the program was loaded, but it did not print its name` | The program did not start, or stopped before it printed. |
 | `failed: the program in RAM crashed` | tan found the core in a fault, or the program printed its name and then a Zephyr fatal error. Reset the board and correct the program. |
 | `failed: the reset after the flash was not confirmed` | The image is in the flash memory, but nothing shows that the board started it. |
+| `failed: tan did not hold the other Cortex-M55 during the write` | `flash.other-core-not-held`. A program on that core could have restarted the chip in the middle of the write. See [The other Cortex-M55 during a write](setools.md#the-other-cortex-m55-during-a-write). |
+| `failed: after the flash the other Cortex-M55 may still be halted, or run its old program` | `flash.other-core-left-halted`. The write was good and tan ended with exit code 0, but it did not see that the reset reached that core. The message of tan says what to do. |
 | `failed: J-Link had to reset the board to connect` | `flash.ram-reset-fallback` in the first RAM run can come from a sleeping program that was on the board. Reset the board and start again. `flash.reset-fallback` is the same for the flash stage: J-Link could not connect to the core in one of its sessions. A sleeping program can cause that, so check the program too. |
 | `a flash may still be writing` or `a J-Link may still use the board` | tan ended late or without its result, or could not stop J-Link. The test stops at once. See below. |
 | `failed: the flash was not confirmed by a read-back in a new session` | The data matched only inside the write session, where J-Link can answer from its cache. The new program probably put the chip to sleep. Use another program. |
@@ -334,6 +341,9 @@ python python/scripts/board_boot_list_test.py --sdk-root SDK --project flash-a -
 * **When the script says that the old content is not back, leave the board switched on and do not
   reset it.** With a damaged boot list J-Link may not reach it again. The script then writes nothing
   more. The old content is in `before.bin` in the output folder.
+* Almost all flashes of this test have `--no-reset`, so tan leaves the M55-HP halted (`flash.other-core-left-halted`), and
+  the test expects that. Switching the board off and on starts it again, but tan does not see that: the next tan
+  command can still say that the core is halted. After a good `--compare`, `tan reset` ends that.
 * The next run on this probe starts only after a good `--compare`. Use `--despite-open-run` only
   when you have made sure yourself that the flash memory is right.
 * The script does not read its source again at the end, and a change in `board_boot_list_*.py` does not

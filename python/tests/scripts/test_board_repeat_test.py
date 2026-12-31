@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """`python/scripts/board_repeat_test.py` (tan-cli#1693) against a fake `tan`. No board, no J-Link.
 
-The fake prints the fields that `tan` 0.9.0-rc4 printed when it ran against a stand-in JLinkExe,
-cut down to those the script reads, plus the `data.connection.attempts` of the coming J-Link
-module. Each case changes one of them."""
+The fake prints the fields that `tan` 0.9.0-rc4 printed when it ran against a stand-in JLinkExe, cut down to
+those the script reads, plus what later versions have. Each case changes one of them."""
 from __future__ import annotations
 
 import hashlib
@@ -70,16 +69,17 @@ if case.get("log", True):
     with open(log, "w") as fh:
         fh.write("SEGGER J-Link Commander %s (Compiled Sep  2 2026 12:35:07)\n" % case.get("jlink", "V9.74"))
         fh.write("Firmware: %s\n" % case.get("firmware", "J-Link V13 compiled Aug 26 2026 13:07:02"))
-        fh.write(case.get("sn", "S/N: 600000042\n"))
-        fh.write(case.get("calls", ""))
+        fh.write(case.get("sn", "S/N: 600000042\n") + case.get("calls", ""))
 if case.get("oldLog"):
     os.utime(log, (1e9, 1e9))
 issues = [{"code": c, "severity": "error", "message": "SN 000600000042 at 3-4.2"} for c in case.get("errors", [])]
 probe = {"serial": "000600000042", "usbPath": "3-4.2"}
 issues += [{"code": c, "severity": s, "message": ""} for c, s in case.get("notes", [])]
-real = {"halt check": "read", "MRAM write": "mram-write", "read-back": "read"}
-kinds = {"connections": ["identify"], "ram": ["identify", "ram-load", "read"], "flash": list(real)}[stage]
-attempts = [{"session": k, "kind": real.get(k, k), "attempt": 1, "outcome": "ok", "returncode": 0} for k in kinds]
+names = "other core check,other core halt,halt check,other core check,MRAM write,read-back,other core check"
+names = case.get("sessions", {"connections": "identify", "ram": "identify,ram-load,read", "flash": names}[stage])
+real = {"MRAM write": "mram-write", "identify": "identify", "ram-load": "ram-load"}
+attempts = [{"session": k, "kind": real.get(k, "read"), "attempt": 1, "outcome": "ok", "returncode": 0}
+            for k in names.split(",")]
 if case.get("retry"):
     attempts.insert(0, {**attempts[0], "outcome": "crashed-before-target", "returncode": -11})
     attempts[1]["attempt"] = 2
@@ -111,9 +111,9 @@ else:
              "plan": {"writes": writes, "atoc": {"address": "0x8057F5B0", "signedByTan": False}},
              "jlink": {} if preview else {
                  "binary": program, "dpidr": "0x4C013477", "transcriptPath": log,
-                 "verification": "readback-verified",
-                 "readback": {"performed": True, "ok": True, "regions": regions},
-                 "freshReadback": {"state": "verified"}, "reset": "pin-reset"}}
+                 "verification": "readback-verified", "freshReadback": {"state": "verified"},
+                 "readback": {"performed": True, "ok": True, "regions": regions}, "reset": "pin-reset",
+                 "otherCore": {"state": "held", "tries": 1, **case.get("otherCore", {})}}}
     data["entries"] = [entry, {"id": "helper", "status": "skipped"}]
 code = 1 if case.get("errors") else 0
 envelope = {"command": argv[0], "ok": code == 0, "exitCode": code, "data": data, "issues": issues,
@@ -398,9 +398,9 @@ def _flash_case(tmp_path: Path) -> tuple[dict, "brt.Image", dict]:
     entry = {
         "id": "m55_he", "status": "ok",
         "plan": {"writes": [{"address": "0x80010000", "size": 8, "path": str(path)}]},
-        "jlink": {"dpidr": "0x4C013477", "verification": "readback-verified",
-                  "freshReadback": {"state": "verified"}, "reset": "pin-reset",
-                  "readback": {"ok": True, "regions": [{
+        "jlink": {"dpidr": "0x4C013477", "otherCore": {"state": "held", "tries": 1},
+                  "verification": "readback-verified", "freshReadback": {"state": "verified"},
+                  "reset": "pin-reset", "readback": {"ok": True, "regions": [{
                       "address": "0x80010000", "size": 8, "sha256Expected": digest,
                       "sha256Actual": digest, "match": True}]}}}
     envelope = {"command": "flash", "ok": True, "exitCode": 0, "issues": [], "data": {"entries": [entry]}}

@@ -98,6 +98,25 @@ class TwoCores(JLink):
         return bool(self.chip.status[HP.address] & 0x20000)
 
 
+class Resets(TwoCores):
+    """For `tests/scripts`: a reset starts the program that the list on the board has now. `starts()`: does it
+    have one for the M55-HP? `after_reset(starts)`: DHCSR of that core then; `None`: its port is silent."""
+
+    def __init__(self, monkeypatch, starts, **kw):
+        super().__init__(monkeypatch, pin_reset=False, **kw)
+        self.starts, self.after_reset = starts, lambda _starts: RUNS | RESET
+
+    def _spawn(self, argv, script, *args, **kw):
+        out = super()._spawn(argv, script, *args, **kw)
+        if "J-Link>RSetType 2" in out.stdout:
+            self.reset()
+        return out
+
+    def reset(self):
+        word = self.after_reset(self.starts())
+        self.chip.dead, self.chip.status[HP.address] = (HP.address,) if word is None else (), word or 0
+
+
 def _args(then, app, more=", atoc_unqueryable: true", device="AE822FA0E5597LS0_M55_HE"):
     return (f'{{jlink_flash_device: {device}, slot0_load_address: "0x{app.address:x}", '
             f'atoc: pkg.bin, atoc_address: "0x{REGION.end - len(package(*then)[0]):x}", '

@@ -465,7 +465,7 @@ def notes(entry: Any) -> list[Issue]:
     jlink = entry.extra.get("jlink", {})
     found, out = jlink.get("otherCore") or {}, []
     state, reason = found.get("state"), found.get("reason")
-    matches, probe = (jlink.get("failedWrite") or {}).get("state") == "matches", entry.probe or {}
+    matches = (jlink.get("failedWrite") or {}).get("state") == "matches"
     if _wrote(jlink):
         said = None
         if reason == plan_.CORE_NOT_KNOWN:
@@ -482,6 +482,7 @@ def notes(entry: Any) -> list[Issue]:
             said = words.with_the_data_there(said) if matches else said
             out.append(Issue("flash.other-core-not-held", "warning", f"{entry.id}: {said}"))
     if why := found.get("leftHalted"):
+        probe = entry.probe or {}
         earlier = [r for r in (jlink.get("openBackups") or {}).get("records", ()) if not r["writeGood"]]
         out.append(Issue("flash.other-core-left-halted", "warning", f"{entry.id}: " + words.left_halted(
             found["core"], plan_.Why(why), bool(earlier), not _wrote(jlink), bool(found.get("stayedHalted")),

@@ -42,8 +42,8 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPOSITORY / "python")
 from board_repeat_judge import (  # noqa: E402
     FAILED, OK, WRAPPER_STARTS, Image, RamImage, _dict, _match, _rows, board_ids, elf_sections,
     ended_properly, file_sha256, hidden_retries, issue_codes, jlink_facts, jlink_is_native,
-    jlink_left_running, judge, parse_envelope, read_image, read_ram_image, second_reads,
-    session_transcripts, transcript_paths, without_serials, wrapper_repeats)
+    jlink_left_running, judge, other_core_states, parse_envelope, read_image, read_ram_image,
+    second_reads, session_transcripts, transcript_paths, without_serials, wrapper_repeats)
 from tan.core.jlink_session import Kind, command_limit_s, time_limit_s  # noqa: E402
 from tan.core.ram_run import apertures_for  # noqa: E402
 from tan.core.size import resolve_variant, sram_banks  # noqa: E402
@@ -599,6 +599,12 @@ def _retries_text(runs: list[dict[str, Any]], key: str = "retries") -> str:
     return str(known) if not blind else f"at least {known} (not known in {blind} runs)"
 
 
+def _other_core_text(runs: list[dict[str, Any]]) -> str:
+    """What tan did with the Cortex-M55 that J-Link does not halt for the write (tan-cli#1825)."""
+    counts = Counter(name for run in runs for name in run["otherCore"])
+    return ", ".join(f"{name}: {n}" for name, n in sorted(counts.items())) or "-"
+
+
 def _given_text(report: Report, given: list[str]) -> str:
     """What the options mean for the result. `--confirm` picks no board: it only allows the RAM runs."""
     if given != [f"`{CONFIRM}`"]:
@@ -641,6 +647,7 @@ def summary(report: Report) -> str:
         f"| Extra options and settings | {', '.join(given) or 'none'} |",
         f"| Changed limits | {', '.join(report.changed_limits) or 'none'} |",
         f"| Warnings from tan | {_warnings_text(report)} |",
+        f"| The other Cortex-M55 during a flash | {_other_core_text(flashes)} |",
         f"| Flashes read back a second time (hidden retries) | {_retries_text(flashes, 'secondReads')} |",
         "", "| Stage | Runs | Failures | Hidden retries | Median | Slowest |",
         "|---|---|---|---|---|---|",
@@ -880,6 +887,7 @@ class Test:
             "issueCodes": issue_codes(envelope), "errorCodes": issue_codes(envelope, "error"),
             "warningCodes": issue_codes(envelope, "warning"),
             "retries": None if by_wrapper is None else self.retries(kind, envelope, by_wrapper),
+            "otherCore": other_core_states(envelope),
             "native": native, "wrapperRepeats": by_wrapper, "secondReads": second_reads(envelope),
             "board": board, "held": {f"0x{a:08X}": h for a, h in held.items()},
             "transcripts": copies, "jlink": sorted(versions), "firmware": sorted(firmware),
