@@ -132,12 +132,13 @@ def open_guard(
             if old_records.probe_key(*jlink_notes.probe_names(probe)) != guard.old.ours:
                 guard.take_probe()  # only the list told its serial number
     except (backup.StoreError, Refused) as err:
-        if getattr(err, "code", None) != PROBE_BUSY:  # else a tan works now, and the note can be its own
-            other_core_notes.say(jlink_notes.probe_names(probe))
+        # Only with the lock: else another tan can work now, and the note can be its own.
+        if guard.old is not None and getattr(err, "code", None) != PROBE_BUSY:
+            other_core_notes.say(jlink_notes.probe_names(probe), refused=True)
         if isinstance(err, Refused):
             raise
         raise Refused(STORE_UNUSABLE, messages.store_unusable(str(err))) from err
-    other_core_notes.say(jlink_notes.probe_names(probe))
+    other_core_notes.say(jlink_notes.probe_names(probe), flash=True)
     stack.push(guard.other.finish)  # behind the lock, so that it runs before the lock is free
     return guard
 

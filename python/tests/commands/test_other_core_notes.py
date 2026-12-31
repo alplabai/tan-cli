@@ -129,11 +129,33 @@ def test_no_restart_is_advised_while_a_write_may_be_open(capsys, before):
     notes.say(PROBE)
     said = capsys.readouterr().err
     assert messages.RESET in said and "`tan reset`" in _refuses(PROBE)
+    notes.say(PROBE)
+    assert capsys.readouterr().err == ""  # once in a run
     before()
+    notes._told.clear()
     notes.say(PROBE)
     for text in (capsys.readouterr().err, _refuses(PROBE)):
         assert "keep it switched on" in text
         assert "tan reset" not in text and "off and on" not in text
+
+
+@pytest.mark.parametrize("how", ["refused", "flash"])
+@pytest.mark.parametrize("before", [None, _open_flash, _damaged_record])
+@pytest.mark.parametrize("sure", [True, False])
+def test_a_command_that_stops_or_a_flash_gets_no_way_out(capsys, before, how, sure):
+    path = _earlier(PROBE if sure else (None, None))
+    if before:
+        before()
+    notes.say(PROBE, **{how: True})
+    said, fact = capsys.readouterr().err.strip(), "so it may still be halted."
+    doubt = " It is not sure that this was the same probe"
+    assert said.startswith(EARLIER)
+    if sure:
+        assert said.endswith(fact)
+    elif how == "refused":
+        assert said.endswith(f"{fact}{doubt}.")
+    else:  # it can go on, and the note would come back at each flash
+        assert said.endswith("another board.") and f"{fact}{doubt}, so tan keeps this note: delete {path} when" in said
 
 
 @pytest.mark.parametrize("text", ["", "{", "[]", json.dumps({"serial": "1"})])

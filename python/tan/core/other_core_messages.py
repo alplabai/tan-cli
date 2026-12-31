@@ -209,15 +209,17 @@ def still_silent(core: str) -> str:
             "program on it. tan halted it for the write and cannot see whether it is still halted.")
 
 
-def held_by_earlier(core: str, at: str, may_be_open: str, file: str | None = None) -> str:
-    """For the next command with this probe. `may_be_open`: the sentence about an earlier flash, or empty.
-    `file`: of the note, when it is not sure that it is about this probe. Then tan never removes it."""
+def held_by_earlier(core: str, at: str, file: str | None = None, refused: bool = False) -> str:
+    """For the next command with this probe. `file`: of the note, when it is not sure that it is about this
+    probe. Then tan never removes it. `refused`: the command stops now, and its refusal has the next step."""
     said = (f"An earlier tan halted the {_name(core)} of the board on this probe ({at}) and did not let it go on, "
             "so it may still be halted.")
-    if file:
-        said += (f" It is not sure that this was the same probe, so tan keeps this note: delete {file} when the "
-                 "program of that core runs again, or when it is about another board.")
-    return f"{said}{may_be_open}" if may_be_open else f"{said} {RESET}"
+    if not file:
+        return said
+    keeps = "" if refused else (
+        f", so tan keeps this note: delete {file} when the program of that core runs again, or when it is about "
+        "another board")
+    return f"{said} It is not sure that this was the same probe{keeps}."
 
 
 #: Where tan knows no port of the core that `tan probe` may connect to (the source of `probe_plan.ap_pin`): the
@@ -229,7 +231,8 @@ _MORE_OPTIONS = {
 
 def probe_refused(core: str, other: str, source: str | None, file: str, may_be_open: str, sure: bool) -> str:
     """`tan probe` would connect to the halted core, or tan cannot tell. `other`: the one it may connect to.
-    `file`: of the note. `sure`: the note is about this probe. `may_be_open`: as in `held_by_earlier`."""
+    `file`: of the note. `sure`: the note is about this probe. `may_be_open`: the sentence
+    about an earlier flash, or empty."""
     option = _MORE_OPTIONS.get(source or "")
     more = f"--core {other} {option}`, so that tan knows the chip" if option else f"--core {other}`"
     return (

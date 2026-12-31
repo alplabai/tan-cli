@@ -2,10 +2,9 @@
 """The note that tan halts the other M55 of a board (tan-cli#1825), beside those of `jlink_notes`.
 
 It is there before HOLD, so also when tan is killed, and goes only when tan has seen that the core goes on. The
-next tan command with this probe says it, also when it stops before its first J-Link, but not while another tan
-uses the probe: then the note can be of that one. It is about the probe: tan cannot know whether another board is
-connected to it now. So it stops no write and no reset, and only DHCSR says whether the core is halted. It
-stops only a `tan probe` that would connect to the halted core (`refuses`)."""
+next tan command with this probe says it, also when it stops before its first J-Link. It is about the probe: tan
+cannot know whether another board is connected to it now. So it stops no write and no reset, and only DHCSR says
+whether the core is halted. It stops only a `tan probe` that would connect to the halted core (`refuses`)."""
 from __future__ import annotations
 
 import contextlib
@@ -28,6 +27,8 @@ from tan.core.ram_run import E8_SILICON, PROVEN_PORTS
 _FOLDER = "other-core-notes"
 #: The files of this run, which tells its user about them itself.
 _own: set[str] = set()
+#: The files that this run has told its user about.
+_told: set[str] = set()
 
 
 @dataclass(frozen=True)
@@ -160,12 +161,20 @@ def refuses(names: jlink_notes.Names, address: int | None, source: Callable[[str
     return None
 
 
-def say(names: jlink_notes.Names) -> None:
+def say(names: jlink_notes.Names, *, refused: bool = False, flash: bool = False) -> None:
     """The next command with this probe: the newest note that is not marked `reset_sent`, first of the `sure`
-    ones."""
+    ones, once in a run. Only with the lock of the probe, else the note can be of a tan that works now.
+    `refused`: the command stops now. Then a J-Link may still write, and the refusal has the next step. `flash`:
+    a `tan flash` starts, which can still stop like that, and at its end it says what to do with the core.
+    Neither gets a way out here, above all no restart."""
     active, ours = [note for note in of(names) if not note.reset_sent], sure(names)
-    if active and not any(note.path.name in _own for note in active):
-        note = max(active, key=lambda n: (n in ours, n.at))
-        at = time.strftime("%Y-%m-%d %H:%M", time.localtime(note.at))
-        doubt = None if note in ours else str(note.path)
-        jlink_notes._say(messages.held_by_earlier(note.core, at, may_be_open(*names), doubt))
+    if not active or any(note.path.name in _own for note in active):
+        return
+    note = max(active, key=lambda n: (n in ours, n.at))
+    if note.path.name in _told:
+        return
+    _told.add(note.path.name)
+    at = time.strftime("%Y-%m-%d %H:%M", time.localtime(note.at))
+    said = messages.held_by_earlier(note.core, at, None if note in ours else str(note.path), refused)
+    way_out = "" if refused or flash else may_be_open(*names) or f" {messages.RESET}"
+    jlink_notes._say(f"{said}{way_out}")
