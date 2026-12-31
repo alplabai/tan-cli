@@ -142,9 +142,9 @@ def put_back(names: jlink_notes.Names, own: Path | None, may_be_open: bool, good
 
 
 def reset_sent(names: jlink_notes.Names, own: Path | None = None) -> None:
-    """After `tan reset`, or after a good flash whose core does not answer: the note stays, but it blocks nothing
-    and tan does not say it any more. Also when the console showed a restart: that is only one core. That
-    a reset starts the halted one, too, was measured on one module (`other_core_board`)."""
+    """After `tan reset`, or after a good flash whose core does not answer, before or after the write: the note
+    stays, but it blocks nothing and tan does not say it any more. Also when the console showed a restart: that
+    is only one core. That a reset starts the halted one, too, was measured on one module (`other_core_board`)."""
     for note in sure(names, own):
         _save(replace(note, reset_sent=True))
 
@@ -163,10 +163,10 @@ def refuses(names: jlink_notes.Names, address: int | None, source: Callable[[str
 
 def say(names: jlink_notes.Names, *, refused: bool = False, flash: bool = False) -> None:
     """The next command with this probe: the newest note that is not marked `reset_sent`, first of the `sure`
-    ones, once in a run. Only with the lock of the probe, else the note can be of a tan that works now.
-    `refused`: the command stops now. Then a J-Link may still write, and the refusal has the next step. `flash`:
-    a `tan flash` starts, which can still stop like that, and at its end it says what to do with the core.
-    Neither gets a way out here, above all no restart."""
+    ones, once in a run. The caller has the lock of the probe, else the note can be of a tan that works now. Only
+    where tan could not take a lock, and saw no other flash, a lease goes on without it. `refused`: the command
+    stops now. Then a J-Link may still write, and the refusal has the next step. `flash`: a `tan flash` starts,
+    also one with `west`: its J-Link writes soon. Neither gets a way out here, above all no restart."""
     active, ours = [note for note in of(names) if not note.reset_sent], sure(names)
     if not active or any(note.path.name in _own for note in active):
         return

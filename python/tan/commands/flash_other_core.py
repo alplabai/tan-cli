@@ -266,6 +266,8 @@ class OtherCore:
         (`_ends_early`). Else tan ends, and says that the core may be halted. A signal says it itself
         (`flash_stopped.run`)."""
         if not self._may_be_halted:
+            if failed is None and self._as_it_is and self._block()["reason"] == core.Found.SILENT:
+                self._reset_without_hold()
             return
         try:
             if failed is None:
@@ -278,6 +280,14 @@ class OtherCore:
         except Exception:
             flash_stopped.say_still_held()
             raise
+
+    def _reset_without_hold(self) -> None:
+        """The port gave no answer, so tan sent no HOLD. After a good write a confirmed reset counts for the notes of
+        earlier tans like `tan reset`. Else each later flash says them again."""
+        facts = self._facts()
+        if (facts.write is plan_.Write.GOOD and facts.reset_sent and self._jlink().get("reset") != "unconfirmed"
+                and facts.reachable and not facts.earlier_open):
+            other_core_notes.reset_sent(jlink_notes.probe_names(self._guard.probe))
 
     def _ends_early(self) -> None:
         """Nothing was written since the first HOLD. tan lets go on what this command has halted, as at the end of

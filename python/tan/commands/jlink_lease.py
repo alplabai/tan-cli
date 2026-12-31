@@ -169,7 +169,8 @@ class Lease:
             return Refusal(CODE_VERIFY_FAILED, messages.for_a_reader(
                 jlink_notes.messages.probe_not_stable()))
         if self.holder.command != "tan reset":  # what the note advises; it marks the note itself
-            other_core_notes.say(names)
+            # `west flash` starts its J-Link at once, and that must end before a restart.
+            other_core_notes.say(names, flash=self.holder.command == backup.FLASH)
         return None
 
     def _earlier_write(self, store: Path, names: jlink_notes.Names) -> str | None:

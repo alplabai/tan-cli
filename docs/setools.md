@@ -833,10 +833,11 @@ the board may be incomplete: tan then says to keep the board switched on. While 
 - Before it halts the core, tan leaves a note on this computer, so that the next tan command with this probe says
   it, also after SIGKILL. A release, or a flash after which the core runs, removes it. After `tan reset` the note
   stays, but tan does not say it any more and it blocks nothing. That is so with `--confirm-console` too, because
-  the console shows only one core. tan does not see a power cycle by hand, so the next command still says it after
+  the console shows only one core. A good flash with a confirmed reset does the same when the core gave no answer
+  before the write. tan does not see a power cycle by hand, so the next command still says it after
   one; `tan reset` ends that too. When the note and the command do not name the probe in the same way, it can be
-  about another board: tan says it, and which file to delete, and never removes it. When tan cannot save the note,
-  it says so before it halts the core, and goes on.
+  about another board: tan says it and never removes it. It also says which file to delete, but not when it refuses
+  the command. When tan cannot save the note, it says so before it halts the core, and goes on.
 - tan leaves that note also when the core was halted already. When no earlier tan did that, the note has
   `haltedBefore: true`, and tan never lets the core go on because of it. When nothing was written or the write was
   good, tan removes this note, and an older one counts again as before. After a failed write, or while an earlier
