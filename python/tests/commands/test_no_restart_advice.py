@@ -33,6 +33,9 @@ from tests.commands.test_flash_ram import CLEAN_LOAD, SERIAL, FakeJlink, _run, _
 
 probe_env, reset_env = test_probe_command.env, test_reset_command.env
 
+#: As in the files these J-Link stand-ins come from.
+posix_only = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
+
 #: Every way in which tan speaks about a restart, also "do not". Not a statement such as "J-Link reset
 #: the board" or "it may have reset the board".
 SPEAKS = re.compile(
@@ -189,6 +192,7 @@ LOADS = {
 }
 
 
+@posix_only
 @pytest.mark.parametrize("console", [False, True])
 @pytest.mark.parametrize("name", list(LOADS))
 def test_a_ram_run_advises_no_restart(tmp_path, monkeypatch, open_flash, name, console):
@@ -204,6 +208,7 @@ def test_a_ram_run_advises_no_restart(tmp_path, monkeypatch, open_flash, name, c
     assert all("keep it switched on. To repair it, run that `tan flash` again." in text for text in told)
 
 
+@posix_only
 def test_the_flash_of_another_board_changes_nothing(tmp_path, monkeypatch, open_flash):
     _setup(tmp_path, monkeypatch)
     FakeJlink(monkeypatch, load_out=LOADS["locked up"])
@@ -221,6 +226,7 @@ def _no_advice(texts, folder):
     assert any(folder in text and WAY_OUT in text for text in texts)
 
 
+@posix_only
 def test_an_unreadable_record_counts_too_and_names_the_way_out(tmp_path, monkeypatch, open_flash):
     _setup(tmp_path, monkeypatch)
     FakeJlink(monkeypatch, load_out=LOADS["locked up"])
@@ -234,6 +240,7 @@ def test_an_unreadable_record_counts_too_and_names_the_way_out(tmp_path, monkeyp
     assert WAY_OUT not in "".join(said)
 
 
+@posix_only
 def test_a_ram_run_that_cannot_reach_the_core(tmp_path, monkeypatch, open_flash):
     _setup(tmp_path, monkeypatch)
     FakeJlink(monkeypatch, check_out="Cannot connect to target.\nScript processing completed.\n")
@@ -245,6 +252,7 @@ def test_a_ram_run_that_cannot_reach_the_core(tmp_path, monkeypatch, open_flash)
     assert any("Check the debug cable and run the command again." in text for text in said)
 
 
+@posix_only
 def test_tan_probe(probe_env, monkeypatch, open_flash):
     jl = test_probe_command.FakeJlink(monkeypatch)
 
@@ -277,6 +285,7 @@ def test_the_connection_test_of_tan_doctor(tmp_path, monkeypatch, open_flash):
     assert "Close other programs that use it, then run the command again." in said
 
 
+@posix_only
 def test_tan_reset_offers_no_switch(reset_env, monkeypatch, open_flash):
     jl = test_reset_command.FakeJlink(monkeypatch)
 
