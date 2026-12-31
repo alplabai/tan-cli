@@ -149,8 +149,8 @@ def _hex(value: int | None) -> str:
 
 
 def _silence(found: ap.Answers) -> str | None:
-    """How the port was silent, as far as one session can tell; `None`: it was not. An access that fails leaves an error
-    behind that blocks all later ones, so failures count only when no read at all was good."""
+    """How the port was silent, as far as one session can tell; `None`: it was not. On a port
+    that nobody answers every read fails (recorded), so failures count only when no read at all was good."""
     names = ("idr", "base", "csw-before", "csw", "tar", "cpuid", "dtcmcr", "tar-dhcsr", "dhcsr")
     if found.unreadable or any(line.startswith("WriteDP") for line in found.unconfirmed):
         return None

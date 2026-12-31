@@ -47,10 +47,8 @@ class Port(StrEnum):
 
 
 #: Where the write goes on without the hold, as before tan-cli#1825. Every other answer refuses it.
-#: `NO_DATA` is not in here, and that is decided only after the measurement (M0, state H: the board started
-#: without a program for the M55-HP). Nobody knows yet how a core that never started answers. If it is
-#: `NO_DATA`, a board that uses only the M55-HE could never be written, and `NO_DATA` belongs in here. If it
-#: is not, `NO_DATA` can also be a core that runs and gives no answer, so until then tan refuses the write.
+#: `NO_DATA` is not in here: it can be a core that runs and gives no answer. A core that the boot list does not start
+#: is `SILENT`, not `NO_DATA`: measured with J-Link V10.16 on the M55-HP of one E1M-AEN803, after a write and a reset.
 GOES_ON = frozenset({Port.SILENT, Port.ANOTHER})
 
 # ── M3: the end of a good write ─────────────────────────────────────────────
