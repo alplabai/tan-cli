@@ -139,10 +139,10 @@ def earlier_open(serial: str | None, usb_path: str | None) -> str:
 
 
 def may_be_open(serial: str | None, usb_path: str | None) -> str:
-    """`earlier_open`, and also a sentence when tan cannot read a record: it can be of a flash of this
-    board that did not end well."""
+    """`earlier_open` with the way out, and also a text when tan cannot read a record: it can be of a flash
+    of this board that did not end well. Without a serial number and a path: any flash on this PC."""
     if said := earlier_open(serial, usb_path):
-        return said
+        return f"{said} To repair it, run that `tan flash` again."
     try:
         damaged = backup.read_store(backup.default_store(os.environ))[1]
     except (backup.StoreError, OSError) as err:
@@ -152,7 +152,8 @@ def may_be_open(serial: str | None, usb_path: str | None) -> str:
             return ""
         why = f"{damaged[-1].path}: {damaged[-1].reason}"
     return (f" tan cannot read the record of an earlier flash ({why}), so the board may hold an incomplete "
-            "program: keep it switched on.")
+            "program: keep it switched on. A normal `tan flash` to the MRAM says what to do about that, and "
+            "writes nothing before.")
 
 
 class OldRecords:

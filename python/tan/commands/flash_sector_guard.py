@@ -46,6 +46,7 @@ from tan.commands.flash_old_records import (
 )
 from tan.commands.flash_placement import OUTSIDE_MRAM, mram_window
 from tan.commands.flash_ram import silicon_for
+from tan.commands.flash_ram_halt import without_restart
 from tan.commands.flash_sector_files import regions_of, sector_file, swaps_of, what_arrived
 from tan.commands.flash_sessions import known_chip
 from tan.core import flash_backup as backup
@@ -122,7 +123,9 @@ def open_guard(
             refusal = fc._probe_guard_refusal(probe, fc._jlink_program(None, jlink_exe), None,
                                               ctx.workspace)
             if refusal is not None:
-                probe.tripped = old_records.with_open(refusal, *jlink_notes.probe_names(probe))
+                told = without_restart(probe, refusal)  # with the sentence of `with_open`, when it changes
+                probe.tripped = told if told != refusal else old_records.with_open(
+                    refusal, *jlink_notes.probe_names(probe))
                 raise Refused(None, probe.tripped)
             probe.fresh = True
             if old_records.probe_key(*jlink_notes.probe_names(probe)) != guard.old.ours:

@@ -17,6 +17,7 @@ from tan.commands import jlink_lease
 from tan.commands import jlink_runner as jr
 from tan.commands import probe_cmd as pc
 from tan.commands.flash_old_records import is_wrapper
+from tan.commands.flash_ram_halt import without_restart
 from tan.core import jlink_session as js
 from tan.core import probe_plan as pp
 from tan.core.flash_plan import FlashPlanError
@@ -204,7 +205,8 @@ def _test(
     res = runner.run(jr.Job(js.Kind.IDENTIFY, "connection", pp.dp_script(pre),
                             check=session_problem, expected_dpidr=expected))
     runner.close()
-    problem = _why_not(res, expected)
+    if (problem := _why_not(res, expected)) is not None:
+        problem = without_restart(runner.guard, problem)
     notes = [js.retries(res), None if res.stopped else js.MAY_STILL_RUN,
              js.firmware_doubt_words(res.firmware_doubt) if res.firmware_doubt else None]
     said = " ".join(n for n in (problem or _works(runner, res, expected), *notes) if n)

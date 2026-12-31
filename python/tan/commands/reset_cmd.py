@@ -21,6 +21,7 @@ import functools
 import os
 import time
 import sys
+from dataclasses import replace
 from typing import Any, Callable
 
 import typer
@@ -29,6 +30,7 @@ from tan.commands import flash_cmd as fc
 from tan.commands import flash_raw
 from tan.commands import jlink_runner as jr
 from tan.commands import reset_confirm as rc_mod
+from tan.commands.flash_ram_halt import without_restart
 from tan.commands.monitor_cmd import MonitorError
 from tan.core import jlink_session as js
 from tan.core import reset_plan as rp
@@ -154,6 +156,11 @@ def _verdict(data, res: js.SessionResult, guard, fast, usb_path) -> Issue | None
             )
         data.setdefault("probe", {})["isolation"] = f"wrapper-attested:{usb_path}"
     return None
+
+
+def _on(guard, issue: Issue | None) -> Issue | None:
+    """`issue` without the advice to switch the board off, when an earlier flash may be incomplete."""
+    return issue and replace(issue, message=without_restart(guard, issue.message))
 
 
 def _finish_pulse(data, ser, confirm, pulse_ms, initial=b"", exit_ts=None, stuck=None) -> _Result:
@@ -298,7 +305,7 @@ def _run(
             "jlinkSpawnSeconds": round(time.monotonic() - spawn_started, 3),
             "note": "jlinkSpawnSeconds includes any wrapper preamble before the pulse itself",
         }
-        problem = _verdict(data, res, guard, fast, probe_usb_path)
+        problem = _on(guard, _verdict(data, res, guard, fast, probe_usb_path))
         done = _fail(data, problem) if problem is not None else _finish_pulse(
             data, ser, confirm, pulse_ms, b"".join(initial), exit_ts, stuck)
         return _with_notes(done, res)

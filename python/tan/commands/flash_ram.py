@@ -64,6 +64,7 @@ from tan.core.flash_plan import (
 from tan.commands.flash_ram_console import (
     clear_note, crash_refusal, empty_console_warning, old_text_refusal, read_console, with_clears,
 )
+from tan.commands.flash_ram_halt import told
 from tan.commands.flash_ram_sessions import (
     RamSessions,
     Refusal,
@@ -291,6 +292,7 @@ def ram_warnings(entry: Any, issues: list[Issue]) -> list[str]:
     lines: list[str] = []
     stopped = stopped_warning(entry.id, entry.extra)
     if stopped:
+        stopped = flash_ram_halt.without_restart(flash_ram_halt.echoed(entry.probe), stopped)
         lines.append(stopped)
         issues.append(Issue("flash.ram-stopped-after-start", "warning", stopped))
     lines.extend(f"{entry.id}: {note.message}" for note in entry.jlink_notes)
@@ -331,16 +333,16 @@ def _run_ram_entry(
     def entry(status: str, rc: int, message: str, **kw: Any) -> Any:
         if sessions is not None:
             sessions.finish()
-            kw["jlink_notes"] = tuple(sessions.notes)
+            kw["jlink_notes"] = tuple(replace(n, message=told(sessions, n.message)) for n in sessions.notes)
             if probe_echo is not None and sessions.runner.serial is not None:
                 probe_echo["serial"] = sessions.runner.serial
         return fc._Entry(
-            kind=kind, id=entry_id, method=METHOD, status=status, rc=rc, message=message,
+            kind=kind, id=entry_id, method=METHOD, status=status, rc=rc, message=told(sessions, message),
             probe=probe_echo, extra=report, **kw,
         )
 
     def fail(message: str, code: str | None = CODE_FAILED, **kw: Any) -> tuple[int, Any, list[str]]:
-        text = f"{METHOD}[{entry_id}]: {message}"
+        text = told(sessions, f"{METHOD}[{entry_id}]: {message}")
         lines.append(f"  FAIL: {text}")
         return 1, entry("failed", 1, text, issue_code=code, **kw), lines
 

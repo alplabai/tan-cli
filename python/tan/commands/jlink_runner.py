@@ -338,7 +338,8 @@ class JlinkRunner:
             cut = getattr(err, "jlink_output", None) or without_output(err, note.begun)
             self.survivor = not cut.stopped
             self._ended(note, cut)
-            said = stops.interrupted(kind, cut.stopped, cut.certain, cut.cut)
+            from tan.commands.flash_ram_halt import without_restart  # noqa: PLC0415 -- it imports this module
+            said = without_restart(self.guard, stops.interrupted(kind, cut.stopped, cut.certain, cut.cut))
             self._log(f"{label} (interrupted)", script, cut, f"## result\n{said}\n")
             _tell(f"{self.title}: {said}")
             raise

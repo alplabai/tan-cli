@@ -29,6 +29,7 @@ from tan.commands import flash_stopped, probe_live
 from tan.commands import jlink_runner as jr
 from tan.commands import probe_cmd as pc
 from tan.commands import probe_regs as halts
+from tan.commands.flash_ram_halt import without_restart
 from tan.core import dhcsr
 from tan.core import jlink_session as js
 from tan.core import probe_dump as pd
@@ -248,7 +249,7 @@ def _dump_halted(run: pc._Run, req: pd.DumpRequest, staged: str) -> pc._Result:
     try:
         last = _halt_and_read(run, req, staged, script)
     except (KeyboardInterrupt, SystemExit):
-        flash_stopped.say(f"The core may still be halted; {pr.RECOVERY}.")
+        flash_stopped.say(without_restart(run.jlink.guard, f"The core may still be halted; {pr.RECOVERY}."))
         raise
     res, again = last.res, pd.no_halt(last.failed, last.tries) if last.tries > 1 else ""
     after = [halts.left_halted()] if res.ok and not resume else halts.resume_issues(res, resume, reads=2)
