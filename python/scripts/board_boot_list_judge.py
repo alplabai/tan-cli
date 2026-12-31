@@ -35,8 +35,11 @@ STOP_CODE = "flash.atoc-replacement-unacknowledged"
 RESET_UNCONFIRMED = "flash.jlink-reset-unconfirmed"
 #: tan wrote and compared everything, but the M55 that the write does not halt is halted, or may be.
 LEFT_HALTED, NOT_HELD = "flash.other-core-left-halted", "flash.other-core-not-held"
-#: The reasons for that which are right without a reset: tan had no reset to send, or it found the core halted.
-STAYS_HALTED = ("no-reset", "halted-before-tan")
+#: tan found the core halted, for example by the flash before with `--no-reset`. A flash that writes nothing must
+#: leave it so.
+FOUND_HALTED = ("halted-before-tan", "halted-by-earlier-tan")
+#: The reasons for `LEFT_HALTED` that are right without a reset. The other one: tan had no reset to send.
+STAYS_HALTED = ("no-reset", *FOUND_HALTED)
 #: A reason for a repeat that is right when the list is not good: tan must read such a list twice.
 SECOND_READ = core.NO_GOOD_LIST
 #: M55-HE after tan has stopped. No recording shows that J-Link's `exit` lets it run again.
@@ -170,9 +173,10 @@ def _left(envelope: Any) -> list[Any]:
 
 
 def stop_problem(envelope: Any) -> str | None:
-    """The fault of a flash that stopped before its write, and did not let the other Cortex-M55 go on."""
+    """The fault of a flash that stopped before its write, and did not let the other Cortex-M55 go on that it
+    had halted itself."""
     return ("the other Cortex-M55 may still be halted after tan had stopped"
-            if any(why != "halted-before-tan" for why in _left(envelope)) else None)
+            if any(why not in FOUND_HALTED for why in _left(envelope)) else None)
 
 
 def _expected(envelope: Any, resets: bool) -> set[str]:

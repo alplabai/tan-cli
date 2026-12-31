@@ -342,7 +342,8 @@ python python/scripts/board_boot_list_test.py --sdk-root SDK --project flash-a -
   reset it.** With a damaged boot list J-Link may not reach it again. The script then writes nothing
   more. The old content is in `before.bin` in the output folder.
 * Almost all flashes of this test have `--no-reset`, so tan leaves the M55-HP halted (`flash.other-core-left-halted`), and
-  the test expects that. Switching the board off and on starts it again, but tan does not see that: the next tan
+  the test expects that. A flash after it that stops before its write must leave the core halted, too
+  (`halted-by-earlier-tan`). When tan had halted the core itself in that flash, it must let it go on, or the test fails. Switching the board off and on starts it again, but tan does not see that: the next tan
   command can still say that the core is halted. After a good `--compare`, `tan reset` ends that.
 * The next run on this probe starts only after a good `--compare`. Use `--despite-open-run` only
   when you have made sure yourself that the flash memory is right.

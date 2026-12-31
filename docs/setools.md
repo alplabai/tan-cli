@@ -781,11 +781,12 @@ After the write:
 | The same, but another chip answers | The board or its connection changed. tan says so and does not advise a reset: `leftHalted` is `another-chip`. |
 | The write session had its reset, but the read-back or another check found wrong data | tan only does the `other core check` and sends no `other core release`. |
 | A good write with `--no-reset` or `--raw` | **It is halted and stays halted**, also when none of its programs lies in the written sectors: tan cannot prove that it uses nothing of what changed. When the flash device names no core, a later session can have let it go on, and tan says so. Restart the board with `tan reset`, or switch its power off and on. |
-| Nothing was written | It goes on. |
+| Nothing was written, and this command halted the core | It goes on. That is also so when Ctrl-C, SIGTERM, SIGHUP or an error ends tan before the write: tan first lets the core go on, which takes a few seconds, and then ends. |
+| Nothing was written, and an earlier `tan` command had left the core halted, for example with `--no-reset` or `--raw` | It stays halted, because the flash memory can have changed since its program stopped: `leftHalted` is `halted-by-earlier-tan`, and a note stays. A good flash with its reset ends that, or `tan reset`. |
 | The write failed, or nobody knows | **It stays halted.** Its program could restart the chip while the board holds an incomplete program. Keep the board switched on, do not reset it, and run the same command again. |
 | The write failed, but tan read all the new data on the board (`failedWrite.state` is `matches`) | It stays halted. Follow the error of the entry: that one says what to do next. |
 | It was halted before tan came | It stays halted: `leftHalted` is `halted-before-tan`. If you did not halt it with a debugger, switch the board's power off and on. tan does not say this while a flash of this board is open. |
-| The same, but an earlier tan had halted it first | As when tan halted it now. When a `tan reset` was sent since then, only a good write whose reset has reached the core ends this: tan then lets the core go on. |
+| The same, but an earlier tan had halted it first, and this command wrote | As when tan halted it now. When a `tan reset` was sent since then, only a good write whose reset has reached the core ends this: tan then lets the core go on. |
 | It stays halted, but the board may have restarted since the last check | tan does not know whether it is still halted, and says so. J-Link reset the board on its own, was stopped, or crashed (then the probe can restart the board some seconds later), or tan cannot tell whether the reset of a failed write was sent. |
 
 DHCSR has a mark of a reset (bit 25). After a good write it shows whether the reset has reached the other core. A
@@ -808,11 +809,15 @@ not run after that, switch the board's power off and on. Do neither while a flas
 tan then says to keep the board switched on. While J-Link may still run, tan advises neither.
 
 - `flash.other-core-left-halted` says that the core stays halted, or may, and why.
-- While tan waits for an answer that you type, the other core runs. After the answer, tan halts it again and reads
-  the old data again.
+- While tan waits for an answer that you type, the other core runs, unless it was halted before this command. After
+  the answer, tan halts it again and reads the old data again.
 - The first Ctrl-C during the write itself does not end the flash: tan waits for J-Link and ends the entry as
   usual, with the check after the reset. Any other Ctrl-C, SIGTERM or SIGHUP, and an error inside tan, end the
-  flash without a session that lets the core go on. The message says that the core may still be halted.
+  flash. When this command has halted the core and has written nothing since then, tan first lets the core go on. In
+  every other case it starts no session for that, and the message says that the core may still be halted.
+- tan cannot give the core back after SIGKILL, a second signal while it does so, or a loss of power, when the
+  probe or the board changed, when a J-Link may still use the probe, or when the release itself fails. Then the
+  message or the note says that the core may still be halted.
 - Before it halts the core, tan leaves a note on this computer, so that the next tan command with this probe says
   it, also after SIGKILL. A release, or a flash after which the core runs, removes it. After `tan reset` the note
   stays, but tan does not say it any more and it blocks nothing. That is so with `--confirm-console` too, because
@@ -837,8 +842,9 @@ tan then says to keep the board switched on. While J-Link may still run, tan adv
   often tan sent the halt), `reason` (why it is not held), `startedByList` (the boot list starts a program on it;
   `null`: not read), `stayedHalted`, `released` (`true`: it runs, `false`: it stays halted, `null`: tan does not
   know, or did not halt it), and `leftHalted`, which is only there when it stays halted or may: `write-not-good`,
-  `earlier-write-open`, `halted-before-tan`, `no-reset`, `reset-not-seen`, `runs-without-a-reset`, `another-chip`,
-  `no-session-possible` or `release-failed`. `silentAfterReset` is only there when it is `true`.
+  `earlier-write-open`, `halted-before-tan`, `halted-by-earlier-tan`, `no-reset`, `reset-not-seen`,
+  `runs-without-a-reset`, `another-chip`, `no-session-possible` or `release-failed`. `silentAfterReset` is only
+  there when it is `true`.
 
 #### Known limits
 

@@ -131,6 +131,8 @@ class Why(StrEnum):
     WRITE_NOT_GOOD = "write-not-good"
     EARLIER_WRITE = "earlier-write-open"
     HALTED_BEFORE = "halted-before-tan"
+    #: the same, and the note of an earlier command says that tan did it. This one wrote nothing.
+    BY_EARLIER_TAN = "halted-by-earlier-tan"
     NO_RESET = "no-reset"
     RESET_NOT_SEEN = "reset-not-seen"
     #: it is not halted, but nothing shows that it was reset after the write
@@ -208,10 +210,11 @@ def at_end(facts: Facts, now: State | None = None, was_reset: bool = False) -> t
 
 
 def _of_a_halted_core(facts: Facts) -> tuple[End, Why | None]:
-    """tan lets the core go on when nothing was written, or when a good write should have started it. After a
-    good write without a reset it stays halted: tan cannot prove that its program uses nothing of what changed,
-    also when no program in the boot list lies there, and a restart by it would undo what `--no-reset` asks
-    for."""
+    """When nothing was written, tan lets the core go on only if this command has halted it: an earlier one can
+    have changed the flash under its program (`--no-reset`). After a good write tan does it when the reset should
+    have started the core. Without a reset it stays halted: tan cannot prove that its program uses nothing of
+    what changed, also when no program in the boot list lies there, and a restart by it would undo what
+    `--no-reset` asks for."""
     if facts.write is Write.UNSURE:
         return End.STAYS, Why.WRITE_NOT_GOOD
     if facts.halted_before and not facts.by_tan:
@@ -219,6 +222,8 @@ def _of_a_halted_core(facts: Facts) -> tuple[End, Why | None]:
     if facts.halted_before and facts.earlier_open:
         # An earlier tan had left it halted because of a write that is still not repaired.
         return End.STAYS, Why.EARLIER_WRITE
+    if facts.halted_before and facts.write is Write.NOTHING:
+        return End.STAYS, Why.BY_EARLIER_TAN
     if facts.write is Write.GOOD and not facts.reset_sent:
         return End.STAYS, Why.NO_RESET
     return (End.RELEASE, None) if facts.reachable else (End.UNKNOWN, Why.NO_SESSION)
@@ -226,6 +231,7 @@ def _of_a_halted_core(facts: Facts) -> tuple[End, Why | None]:
 
 #: Then a restart is no danger for the board, and the messages may name `tan reset`. tan sends a RELEASE only
 #: when nothing was written or the write was good.
-RESET_IS_SAFE = frozenset({Why.NO_RESET, Why.RESET_NOT_SEEN, Why.RUNS_UNRESET, Why.RELEASE_FAILED})
+RESET_IS_SAFE = frozenset({
+    Why.BY_EARLIER_TAN, Why.NO_RESET, Why.RESET_NOT_SEEN, Why.RUNS_UNRESET, Why.RELEASE_FAILED})
 #: These become `ANOTHER_CHIP` when another chip has answered: a restart would be of that board.
 OF_THIS_BOARD = RESET_IS_SAFE | {Why.NO_SESSION, Why.HALTED_BEFORE}

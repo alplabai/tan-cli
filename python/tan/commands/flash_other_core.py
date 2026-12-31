@@ -14,15 +14,18 @@ could restart the chip in the middle of the write. Only on the Ensemble E8, wher
 3. `let_go`, while the user types an answer. After that, `hold` starts again.
 4. `finish`, at the end of the entry, when all its other sessions are over. After a reset, one READ says whether
    the reset has reached the core, and whether it runs. Then: nothing more, RELEASE, or the core stays halted and
-   the user hears it (`notes`). **No RELEASE after a write without the mark of a reset.** A
-   signal or an exception that ends tan starts no session: `flash_stopped` says then that the core may be
-   halted, and the note of `other_core_notes` tells the next command.
+   the user hears it (`notes`). **No RELEASE after a write without the mark of a reset, and none without a write
+   when the core was halted before this command.** When a signal or an exception ends tan, a session starts only
+   for the RELEASE of a core that this command has halted, and only when nothing was written. Else
+   `flash_stopped` says that the core may be halted, and the note of `other_core_notes` tells the next command.
 
 A session of these is repeated only when J-Link provably had not reached the board (`flash_read_session`)."""
 from __future__ import annotations
 
+import contextlib
 import os
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -214,8 +217,8 @@ class OtherCore:
 
     def _starts(self, port: core.Port, look: core.Result) -> None:
         """Before HOLD: from now on the core may be halted."""
-        names = jlink_notes.probe_names(self._guard.probe)
-        if not self._may_be_halted:
+        names, first = jlink_notes.probe_names(self._guard.probe), not self._may_be_halted
+        if first:
             self._halted_before = plan_.was_halted(look)
             self._by_tan = other_core_notes.by_tan(names, port.core)
             self._by_tan_once = other_core_notes.by_tan(names, port.core, after_reset=True)
@@ -224,7 +227,9 @@ class OtherCore:
         self._note = other_core_notes.halted(
             names, port.core, self._note, self._halted_before and not self._by_tan) or self._note
         self._may_be_halted, self._since = True, len(self._ctx.sessions.attempts)
-        flash_stopped.other_core(port.core, self._earlier_open())
+        _step, before = plan_.at_end(plan_.Facts(
+            plan_.Write.NOTHING, halted_before=self._halted_before, by_tan=self._by_tan))
+        flash_stopped.halts(port.core, self._earlier_open(), before, first)
 
     def _not_stopped(self, result: core.Result, tries: int) -> None:
         port, why = self._port, result.reason or "no reason"
@@ -247,7 +252,8 @@ class OtherCore:
     # ── the end ─────────────────────────────────────────────────────────────
 
     def let_go(self) -> None:
-        """While tan waits for an answer of the user, before anything was written."""
+        """While tan waits for an answer of the user, before anything was written. A core that was halted before
+        this command stays halted."""
         if not self._may_be_halted or self._as_it_is:
             return
         end, _why = plan_.at_end(self._facts())
@@ -256,18 +262,35 @@ class OtherCore:
         self._holding = False
 
     def finish(self, failed: Any, *_error: Any) -> None:
-        """`ExitStack.push`. After an exception no session starts: tan ends, and says that the core may be
-        halted. A signal says it itself (`flash_stopped.run`)."""
+        """`ExitStack.push`. After an exception or a signal a session starts only to give the core back
+        (`_ends_early`). Else tan ends, and says that the core may be halted. A signal says it itself
+        (`flash_stopped.run`)."""
         if not self._may_be_halted:
             return
         try:
             if failed is None:
                 self._end()
-            elif not issubclass(failed, (KeyboardInterrupt, SystemExit)):
+                return
+            if flash_stopped.nothing_since_halt():
+                self._ends_early()
+            if self._may_be_halted and not issubclass(failed, (KeyboardInterrupt, SystemExit)):
                 flash_stopped.say_still_held()
         except Exception:
             flash_stopped.say_still_held()
             raise
+
+    def _ends_early(self) -> None:
+        """Nothing was written since the first HOLD. tan lets go on what this command has halted, as at the end of
+        an entry, but not while a J-Link of this run may still use the probe. A second signal ends that."""
+        guard, names = self._guard, jlink_notes.probe_names(self._guard.probe)
+        with contextlib.suppress(Exception):  # the first error must reach the user
+            end, _why = plan_.at_end(replace(self._facts(), write=plan_.Write.NOTHING))
+            if end is not plan_.End.RELEASE:
+                other_core_notes.put_back(names, self._note, self._earlier_open(), False)
+            elif jlink_notes.still_run(guard.probe, guard.jlink_exe) is None:
+                flash_stopped.say(words.lets_go(self._block()["core"]))
+                if self._release() is None:
+                    self._goes_on()
 
     def _end(self) -> None:
         not_proven = self._not_named and self._block()["reason"] == plan_.CORE_NOT_KNOWN
@@ -297,7 +320,8 @@ class OtherCore:
         if why is not None:
             self._show(leftHalted=str(why))
             flash_stopped.other_core(
-                self._block()["core"], why not in plan_.RESET_IS_SAFE or facts.earlier_open)
+                self._block()["core"], why not in plan_.RESET_IS_SAFE or facts.earlier_open,
+                why if why is plan_.Why.BY_EARLIER_TAN else None)
 
     def _facts(self) -> plan_.Facts:
         from tan.commands.flash_sector_guard import jlink_may_run
@@ -312,7 +336,8 @@ class OtherCore:
             reset_sent=reset == "pin-reset" or "resetConfirmedBy" in jlink
             or (jlink.get("failedWrite") or {}).get("reset") == "sent" or self.good and reset == "unconfirmed",
             reachable=not (
-                jlink_may_run(self._ctx) or messages.STOP_CHIP in stops or messages.STOP_SIGNAL in stops
+                jlink_may_run(self._ctx) or messages.STOP_CHIP in stops
+                or messages.STOP_SIGNAL in stops and wrote != "nothing"
                 or guard.probe is not None and guard.probe.tripped
                 or guard.record is not None and guard.record.jlink_may_run),
             halted_before=self._halted_before, by_tan=self._by_tan, by_tan_once=self._by_tan_once,

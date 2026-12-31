@@ -518,10 +518,11 @@ def test_ctrl_c_while_the_core_is_held(tmp_path, monkeypatch, capsys):
     fake.before = before
     with pytest.raises(KeyboardInterrupt):
         flash_stopped.run(lambda: _he(tmp_path, monkeypatch))
-    assert fake.log == ["look", "hold", "check", "look"]  # no session after the signal
-    said = capsys.readouterr().err.rstrip("\n")
-    assert said.endswith(f"The M55-HP may still be halted by tan. {ADVICE}")
-    assert len(_notes()) == 1
+    # Nothing was written, so tan gives the core back before it ends.
+    assert fake.log == ["look", "hold", "check", "look", "look", "release"] and not fake.halted
+    said = capsys.readouterr().err
+    assert "It lets that core go on, and then ends." in said and "may still be halted" not in said
+    assert _notes() == []
 
 
 def test_a_note_is_there_before_the_hold(tmp_path, monkeypatch):

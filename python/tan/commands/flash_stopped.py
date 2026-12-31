@@ -3,7 +3,8 @@
 
 During the write session, `flash_detached` handles the signals, and `flash_jlink` during a read session
 after a write that is not proven good: tan waits for the end of J-Link (`heard`). This is for the rest of
-the time: tan ends at once, as without this module, and says in a few words what happened to the flash.
+the time: tan ends at once, as without this module, and says in a few words what happened to the flash. Only
+when it holds the other M55 and has written nothing, it first lets that core go on (tan-cli#1825).
 It says so only for the ways to flash that tell it about their write: Flow D and `--raw`. An entry of any
 other kind calls `cannot_tell`, and `flash_long_write` has the signals while it writes."""
 from __future__ import annotations
@@ -22,6 +23,7 @@ from tan.core import flow_d_messages as messages
 from tan.core import interrupt_note, long_write_messages
 from tan.core.flow_d_messages import State, Write
 from tan.core.other_core_messages import stopped_while_held
+from tan.core.other_core_plan import Why
 from tan.core.watchdog import LEFT_OFF, MAY_BE_OFF, STAYS_OFF
 from tan.envelope import Issue
 
@@ -42,6 +44,14 @@ _watchdog_off = False
 _off_is_proven = False
 #: The M55 that tan holds, or left halted, and whether an earlier flash of this board is open.
 _other_core: tuple[str, bool] | None = None
+#: Why tan leaves that core halted although nothing was written: it was halted before this command.
+_halted_before: Why | None = None
+#: `_write` before the first HOLD of the entry.
+_at_halt: Write | None = None
+#: This command has halted that core, and `OtherCore.finish` still follows, or runs.
+_gives_back = False
+#: The signal that ends tan after that `finish`.
+_ends_by: int | None = None
 
 
 def write_starts(folder: str | None = None, log: str | None = None) -> None:
@@ -68,10 +78,24 @@ def watchdog(off: bool | None, earlier_open: bool, proven: bool) -> None:
         _watchdog_off, _off_is_proven = off and not earlier_open, proven
 
 
-def other_core(core: str | None, earlier_open: bool = False) -> None:
-    """tan sends HOLD to `core` now (`flash_other_core`). `None`: it goes on."""
-    global _other_core
-    _other_core = (core, earlier_open) if core else None
+def other_core(core: str | None, earlier_open: bool = False, before: Why | None = None) -> None:
+    """`core` is halted, or may be (`flash_other_core`). `None`: it goes on. `before`: `_halted_before`."""
+    global _other_core, _halted_before, _gives_back
+    _other_core, _halted_before = (core, earlier_open) if core else None, before
+    _gives_back = False
+
+
+def halts(core: str, earlier_open: bool, before: Why | None, first: bool) -> None:
+    """tan sends HOLD to `core` now. `first`: of this entry."""
+    global _at_halt, _gives_back
+    other_core(core, earlier_open, before)
+    _at_halt, _gives_back = _write if first else _at_halt, before is None
+
+
+def nothing_since_halt() -> bool:
+    """No write session has started since the first HOLD of this entry, or it is shown that it wrote nothing. Both
+    are `None` after an earlier entry of another kind (`cannot_tell`)."""
+    return _write is _at_halt
 
 
 def judged(outcome: Any, verdict: Any) -> None:
@@ -163,8 +187,9 @@ def told_during(signals: Iterable[int], text: str, cut: bool) -> None:
 def run(what: Callable[..., Any], **options: Any) -> Any:
     """`what(**options)`, the whole run. A signal that ends it leaves its text on stderr, and
     Ctrl-C also in the JSON output."""
-    global _write, _watchdog_off, _without_jlink, _was_cut
+    global _write, _watchdog_off, _without_jlink, _was_cut, _at_halt, _ends_by
     other_core(None)
+    _at_halt = _ends_by = None
     _write = None if options.get("ram") or options.get("dry_run") else Write(State.NOTHING)
     _watchdog_off, _without_jlink, _was_cut = False, None, False
     _heard.clear()
@@ -173,6 +198,10 @@ def run(what: Callable[..., Any], **options: Any) -> Any:
             return what(**options)
     except KeyboardInterrupt:
         leave_note()
+        raise
+    except SystemExit:
+        if _ends_by is not None:
+            _die(_ends_by)
         raise
     finally:
         _write = None
@@ -208,7 +237,8 @@ def _still_held(state: State | None) -> str:
         return ""
     core, earlier_open = _other_core
     runs = _write is not None and _write.read_runs  # a J-Link that only reads
-    return stopped_while_held(core, state in (State.NOTHING, State.WRITTEN) and not (earlier_open or runs))
+    return stopped_while_held(
+        core, state in (State.NOTHING, State.WRITTEN) and not (earlier_open or runs), _halted_before)
 
 
 @contextlib.contextmanager
@@ -228,6 +258,16 @@ def _told() -> Iterator[None]:
 
 
 def _end(number: int, _frame: Any) -> None:
+    """At once, or after `OtherCore.finish` when this command holds the other M55 and has written nothing: that
+    lets the core go on first."""
+    global _ends_by
+    if _gives_back and nothing_since_halt():
+        _ends_by = number
+        raise SystemExit(128 + number)
+    _die(number)
+
+
+def _die(number: int) -> None:
     if note := _note():
         say(note)
     signal.signal(number, signal.SIG_DFL)

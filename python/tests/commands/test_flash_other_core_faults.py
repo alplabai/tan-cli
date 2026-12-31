@@ -44,16 +44,16 @@ STRANGER = "0x5BA02477"
 
 
 @pytest.mark.parametrize("names, sure", [((None, None), True), (PROBE, False)])
-def test_a_core_that_an_earlier_tan_halted_goes_on(tmp_path, monkeypatch, names, sure):
-    """Its note says who halted it, nothing is written now, and no write is open. This run has no name for its
-    probe, so a note with a name can be about another board, and tan leaves the core as it found it."""
+def test_a_core_that_an_earlier_tan_halted_stays_halted(tmp_path, monkeypatch, names, sure):
+    """This command wrote nothing, and did not halt the core first. This run has no name for its probe, so a note
+    with a name can be about another board, and does not say who halted this core."""
     fake = TwoCores(monkeypatch, chip=_Chip(status=HALTED))
     other_core_notes.halted(names, "m55_hp")
     other_core_notes._own.clear()
     out = _typed(tmp_path, monkeypatch, "no\n")
     assert out[0] == 1 and "write" not in fake.log
-    assert ("release" in fake.log) is sure and fake.halted is not sure and len(_notes()) == (not sure)
-    assert sure or _other(out)["leftHalted"] == "halted-before-tan"
+    assert "release" not in fake.log and fake.halted and _marks() == [(False, False)]
+    assert _other(out)["leftHalted"] == ("halted-by-earlier-tan" if sure else "halted-before-tan")
 
 
 def test_it_stays_halted_while_that_write_is_open(tmp_path, monkeypatch):
@@ -337,14 +337,26 @@ def _breaks(fake, when, error):
 
 
 @pytest.mark.parametrize("error", [RuntimeError("planted"), KeyboardInterrupt(), MemoryError()])
-def test_every_early_end_says_that_the_core_may_be_halted(tmp_path, monkeypatch, capsys, error):
+@pytest.mark.parametrize("again", [False, True])
+def test_an_early_end_gives_the_core_back_or_says_that_it_may_be_halted(
+        tmp_path, monkeypatch, capsys, error, again):
+    """`again`: the session of the release breaks, too. Then the user must hear it."""
     fake = TwoCores(monkeypatch)
     _breaks(fake, "check", error)
+    first = fake.before
+
+    def before(name, script, board):
+        first(name, script, board)
+        if again and name == "release":
+            raise error
+
+    fake.before = before
     with pytest.raises(type(error)):
         flash_stopped.run(lambda: _he(tmp_path, monkeypatch))
     said = capsys.readouterr().err
-    assert said.count("The M55-HP may still be halted by tan.") == 1 and said.rstrip().endswith(RESET)
-    assert "release" not in fake.log and len(_notes()) == 1
+    assert said.count("The M55-HP may still be halted by tan.") == again
+    assert fake.log[-2:] == ["look", "release"] and fake.halted is again and len(_notes()) == again
+    assert not again or said.rstrip().endswith(RESET)
 
 
 @pytest.mark.parametrize("error", [RuntimeError("planted"), KeyboardInterrupt()])
@@ -360,7 +372,8 @@ def test_no_reset_is_advised_when_a_write_can_be_half_done(tmp_path, monkeypatch
         flash_stopped.run(lambda: _he(
             tmp_path, monkeypatch, probe_kwargs={"old_data": OldDataAnswer(("keep",))}))
     said = capsys.readouterr().err
-    assert "The M55-HP may still be halted by tan." in said and "tan reset" not in said
+    assert "The M55-HP was halted before this flash, and tan did not let it go on." in said
+    assert "tan reset" not in said and "off and on" not in said and "release" not in fake.log
 
 
 def test_an_error_at_the_end_says_it_too(tmp_path, monkeypatch, capsys):

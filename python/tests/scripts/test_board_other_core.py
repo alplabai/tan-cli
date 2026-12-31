@@ -132,8 +132,10 @@ def test_all_groups_pass_and_no_session_is_a_hidden_retry(bench, after_reset, st
     names = {a["session"] for r in record["runs"] if r["kind"] == "flash"
              for a in json.loads(Path(r["output"]).read_text())["data"]["connection"]["attempts"]}
     assert {f"other core {name}" for name in sent} <= names
-    # `--no-reset`: the core stays halted, and that is right.
-    assert {c.get("leftHalted") for c in found} <= {None, "no-reset", "halted-before-tan"}
+    # `--no-reset`: the core stays halted, and that is right. It also stays so in the next flash, which stops.
+    left = {c.get("leftHalted") for c in found}
+    assert "halted-by-earlier-tan" in left and left <= {None, "no-reset", *blj.FOUND_HALTED}
+    assert all(c["released"] is not True for c in found if c.get("leftHalted"))
 
 
 def test_a_silent_port_and_a_bad_list_pass(bench):  # noqa: F811

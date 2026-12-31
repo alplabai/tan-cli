@@ -16,6 +16,8 @@ _AGAIN = "run the same command again"
 RESET = (
     "`tan reset` restarts the board. tan has not yet proven that this also starts a halted core. If its program "
     "does not run after that, switch the board's power off and on.")
+#: The way out for a core that an earlier tan left halted, by the same rule.
+FLASH_OR_RESET = f"A good flash with its reset ends that. {RESET}"
 #: The way out for a core that was halted before tan came, by the same rule.
 NO_DEBUGGER = "If you did not halt it with a debugger, switch the board's power off and on."
 #: Behind the refusal of `tan probe`, by the same rule.
@@ -142,6 +144,8 @@ _LEFT = {
         "stays halted, because an earlier flash of this board did not end well and its program could restart "
         "the chip"),
     Why.HALTED_BEFORE: "was halted before tan came, so tan leaves it halted",
+    Why.BY_EARLIER_TAN: (
+        "was already halted by an earlier tan, and this flash wrote nothing, so tan leaves it halted"),
     Why.NO_RESET: "is halted and stays halted, because tan sent no reset after this write",
     Why.RESET_NOT_SEEN: (
         "may still be halted: tan held it during the write, and could not see that the reset after it started it"),
@@ -157,7 +161,7 @@ _LEFT = {
 
 
 #: Their words say that the core is halted.
-_SURE = frozenset({Why.WRITE_NOT_GOOD, Why.EARLIER_WRITE, Why.HALTED_BEFORE, Why.NO_RESET})
+_SURE = frozenset({Why.WRITE_NOT_GOOD, Why.EARLIER_WRITE, Why.HALTED_BEFORE, Why.BY_EARLIER_TAN, Why.NO_RESET})
 
 
 #: Of a core that the READ after the reset found halted, without the mark of a reset.
@@ -184,6 +188,8 @@ def left_halted(
         said = f"The {_name(core)} {_NOT_RESET}."
     if why is Why.HALTED_BEFORE:
         return said if earlier_open or may_be_open else f"{said} {NO_DEBUGGER}"
+    if why is Why.BY_EARLIER_TAN and not earlier_open:
+        return said if may_be_open else f"{said} {FLASH_OR_RESET}"
     if matches and why is Why.WRITE_NOT_GOOD and not earlier_open:
         halted = "stays" if stays else "may still be"
         return (f"The {_name(core)} {halted} halted, because tan does not let it go on after a failed write. The "
@@ -234,7 +240,17 @@ def probe_refused(core: str, other: str, source: str | None, file: str, may_be_o
         f"{may_be_open or (_RESET_ENDS_IT if sure else '')}")
 
 
-def stopped_while_held(core: str, safe: bool) -> str:
-    """Behind the text of a signal that ended tan. `safe`: no write can be half done."""
-    said = f" The {_name(core)} may still be halted by tan."
-    return f"{said} {RESET}" if safe else said
+def stopped_while_held(core: str, safe: bool, before: Why | None = None) -> str:
+    """Behind the text of a signal that ended tan. `safe`: no write can be half done. `before`: why tan does not
+    let the core go on although this command wrote nothing."""
+    if before is None:
+        said, way_out = f" The {_name(core)} may still be halted by tan.", RESET
+    else:
+        said = f" The {_name(core)} was halted before this flash, and tan did not let it go on."
+        way_out = NO_DEBUGGER if before is Why.HALTED_BEFORE else FLASH_OR_RESET
+    return f"{said} {way_out}" if safe else said
+
+
+def lets_go(core: str) -> str:
+    """tan ends early, and first lets the core go on that it has halted itself."""
+    return f"tan wrote nothing since it halted the {_name(core)}. It lets that core go on, and then ends."

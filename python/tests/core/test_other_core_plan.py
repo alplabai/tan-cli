@@ -234,7 +234,8 @@ def test_the_new_list_starts_nothing_on_the_core(state, flags, core, wanted):
     (Facts(Write.NOTHING, **SENT), (End.RELEASE, None)),
     (Facts(Write.NOTHING, earlier_open=True), (End.RELEASE, None)),
     (Facts(Write.NOTHING, halted_before=True), (End.STAYS, Why.HALTED_BEFORE)),
-    (Facts(Write.NOTHING, halted_before=True, by_tan=True), (End.RELEASE, None)),
+    (Facts(Write.NOTHING, halted_before=True, by_tan=True), (End.STAYS, Why.BY_EARLIER_TAN)),
+    (Facts(Write.NOTHING, by_tan=True), (End.RELEASE, None)),  # it ran again, so this command halted it
     (Facts(Write.NOTHING, halted_before=True, by_tan_once=True), (End.STAYS, Why.HALTED_BEFORE)),
     (Facts(Write.NOTHING, halted_before=True, by_tan=True, earlier_open=True),
      (End.STAYS, Why.EARLIER_WRITE)),
@@ -268,6 +269,8 @@ def test_a_core_is_only_released_when_that_can_do_no_harm(now, was_reset):
             assert facts.write is Write.NOTHING or facts.write is Write.GOOD and now is State.HELD and was_reset
             by_tan = facts.by_tan or facts.by_tan_once and facts.write is Write.GOOD
             assert not (facts.halted_before and (facts.earlier_open or not by_tan))
+        if facts.write is Write.NOTHING:  # tan gives back what this command has halted, and only that
+            assert (end is End.RELEASE) is (facts.reachable and not facts.halted_before)
         if end is End.STAYS:
             assert now is State.HELD or not facts.restarted
 
