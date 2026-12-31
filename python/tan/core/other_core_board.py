@@ -56,7 +56,8 @@ GOES_ON = frozenset({Port.SILENT, Port.ANOTHER})
 
 # Measured without a write, on the same module: a held M55-HP runs again after J-Link's reset (`RSetType 2`, `r`;
 # 10 of 10) and after the pin reset of `tan reset` (5 of 5). The first READ began 0.17 to 0.51 s after the reset
-# session, and the core always answered. No code depends on this: tan reads the port after the reset
+# session (9 of 15), or 6.50 to 6.78 s after it with a compare session in between (6 of 15), and the core always
+# answered. No code depends on this: tan reads the port after the reset
 # (`other_core_plan.at_end`), because another module or a real write can differ.
 
 #: Bit 25 of DHCSR, S_RESET_ST: the core was reset since DHCSR was read the last time. Only with this mark does

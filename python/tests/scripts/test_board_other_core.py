@@ -115,7 +115,8 @@ def test_a_list_without_all_writes_is_not_known_and_so_no_pass(sessions, entries
     assert brj.end_problem(_envelope(sessions, *entries[:-1], ONE)) == brj.NOT_SAID
 
 
-RUNS_AGAIN, STAYS = {**HELD, "released": True}, {**HELD, "released": False, "leftHalted": "no-reset"}
+RUNS_AGAIN = {**HELD, "released": True}
+STAYS = {**HELD, "released": False, "stayedHalted": True, "leftHalted": "no-reset"}
 NO_RESET = {"reset": "not-sent"}
 
 
@@ -139,6 +140,25 @@ NO_RESET = {"reset": "not-sent"}
     (GOOD[:-1], {"otherCore": RUNS_AGAIN}, 0, False), (GOOD, {**NO_RESET, "otherCore": RUNS_AGAIN}, 0, False)])
 def test_tan_says_what_became_of_the_core(sessions, entry, warned, good):
     assert (brj.end_problem(_envelope(sessions, entry, warned=warned)) is None) is good
+
+
+@pytest.mark.parametrize("core", [RUNS_AGAIN, {**HELD, **QUIET}])
+def test_a_core_cannot_run_and_stay_halted(core):
+    sessions = [*GOOD, CHECK, CHECK] if "silentAfterReset" in core else GOOD
+    for stayed, problem in ((False, None), (True, brj.NOT_SAID)):
+        assert brj.end_problem(_envelope(sessions, {"otherCore": {**core, "stayedHalted": stayed}})) == problem
+
+
+@pytest.mark.parametrize("sessions, second, good", [
+    ([*GOOD, HOLD], None, False), ([*GOOD, HOLD, CHECK], None, True),
+    (GOOD * 2, RUNS_AGAIN, True), ([*GOOD[:-1], *GOOD], RUNS_AGAIN, False),  # the only check is of the next entry
+    ([*GOOD, HOLD, *GOOD], RUNS_AGAIN, False),
+    ([*GOOD, *[CHECK] * 3, HALT, WRITE, BACK], SILENT, True),
+    ([*GOOD[:-1], *[CHECK] * 3, HALT, WRITE, BACK], SILENT, False),
+    ([*GOOD, HALT, WRITE, BACK], {"state": "not-known", "tries": 0}, True)])
+def test_only_a_check_of_this_entry_after_the_last_halt_shows_that_the_core_runs(sessions, second, good):
+    entries = [{"otherCore": core} for core in (RUNS_AGAIN, second) if core]
+    assert (brj.end_problem(_envelope(sessions, *entries)) is None) is good
 
 
 def test_each_entry_needs_its_own_warning():
@@ -343,7 +363,8 @@ NOTHING_SAID, NO_FREE = {"released": None, "stayedHalted": True}, "other core re
     # After `--no-reset`, in a flash of the preparation and in a counted one.
     ("B1", _says(1, **NOTHING_SAID), "tan did not say how it left"),
     ("B1", _says(2, **NOTHING_SAID), "tan did not say how it left"),
-    ("B1", _says(2, released=True), "does not show that the other Cortex-M55 runs again"),
+    ("B1", _says(2, released=True), "tan did not say how it left"),
+    ("B1", _says(2, released=True, stayedHalted=False), "does not show that the other Cortex-M55 runs again"),
     # The first flash of B3 stops before its write, and no flash came before it.
     ("B3", _says(1, without=NO_FREE, **NOTHING_SAID), "tan did not say how it left"),
     ("B3", _says(1, without=NO_FREE, warned=True, leftHalted="halted-by-earlier-tan", **NOTHING_SAID),

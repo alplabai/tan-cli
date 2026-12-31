@@ -345,11 +345,15 @@ def _parts(envelope: Any, wrote: bool) -> list[_Part] | str | None:
     if sum(counts) > len(writes):
         return None
     out, start = [], 0
-    for block, count in zip(blocks, counts):
+    for at_block, (block, count) in enumerate(zip(blocks, counts), 1):
         own, writes = writes[:count], writes[count:]
         after = rows[own[-1] + 1 if own else 0 : writes[0] if writes else len(rows)]
-        if writes:  # the next entry begins at its check before the halt, at the latest at the halt
+        if writes:  # without what belongs to the next entry: its halt, and the checks that it needs before that
             after = after[: next((n for n, row in enumerate(after) if row.get("session") == OTHER_HALT), None)]
+            core = _dict(blocks[at_block].get("otherCore"))
+            needs = 1 if core.get("tries") else 0 if core.get("state") == "not-known" else LOOKS
+            checks = [n for n, row in enumerate(after) if row.get("session") == OTHER_CHECK]
+            after = after[: checks[-needs] if 0 < needs <= len(checks) else 0 if needs else None]
         out.append(_Part(block, [rows[start:at] for at in own], after))
         start = own[-1] + 1 if own else 0
     return out
@@ -406,11 +410,14 @@ def end_problem(envelope: Any, wrote: bool = True, first: bool = False) -> str |
             continue
         if freed + silent + left != 1 or silent and not first and core.get("startedByList") is not False:
             return NOT_SAID
+        if core.get("stayedHalted") and not left:  # it cannot run and stay halted
+            return NOT_SAID
         if not freed or parts is None:
             continue
         after = parts[n].after
         if jlink.get("reset") in ("pin-reset", "booted", "unconfirmed"):
-            shown = _has(after, OTHER_CHECK)
+            halts = [at for at, row in enumerate(after, 1) if row.get("session") == OTHER_HALT]
+            shown = _has(after[halts[-1] if halts else 0 :], OTHER_CHECK)
         else:  # without a reset only a release lets it go on
             shown = _has(after, OTHER_RELEASE) and _since_halt(after) is None
         if not shown:

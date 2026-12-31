@@ -4,7 +4,6 @@ and let it run again in each counted flash. With projects for one core all flash
 from __future__ import annotations
 
 import json
-import sys
 
 import pytest
 
@@ -105,14 +104,18 @@ def test_a_failed_flash_stays_a_failure(tmp_path):
     assert code == 1 and "not tested" not in " ".join(record["reasons"]) and "FAIL" in text
 
 
-@pytest.mark.parametrize("chip, code", [("alif:ensemble:e7", 3), ("", 2)])  # "": the SDK does not say it
-def test_only_a_module_whose_other_core_tan_can_hold_needs_it(tmp_path, chip, code):
-    tan = _bench(tmp_path, preview=_preview(ONE), flash=NONE)
+@pytest.mark.parametrize("chip, case, code, tested", [
+    # tan cannot hold the core there, so the first flash fails.
+    ("alif:ensemble:e7", {"otherCore": {"state": "not-known", "tries": 0, "released": None},
+                          "sessions": "halt check,MRAM write,read-back"}, 1, None),
+    ("Alif:Ensemble:E8", NONE, 2, False), ("", NONE, 2, False)])  # "": the SDK does not say it
+def test_only_a_module_whose_other_core_tan_can_hold_needs_it(tmp_path, chip, case, code, tested):
+    tan = _bench(tmp_path, preview=_preview(ONE), flash=case)
     module = tan.parent / "sdk/metadata/e1m_modules/E1M-AEN803.yaml"
     module.write_text(f"silicon: {chip}\n" if chip else "sku: x\n", encoding="utf-8")
     got, record, text = _run(tan, *FLASH)
-    assert (got, set(_tested(record))) == (code, {None if code == 3 else False})
-    assert ("not tested" in text) is (code == 2)
+    assert (got, _tested(record)) == (code, [tested])
+    assert ("not tested" in text) is (code == 2) and ("did not hold the other Cortex-M55" in text) is (code == 1)
 
 
 def test_the_option_goes_on_but_its_result_never_counts(tmp_path, monkeypatch, capsys):
@@ -158,13 +161,38 @@ def test_a_result_that_calls_itself_a_pass_is_calculated_again(tmp_path, capsys,
     assert _post(folder) == 1 and hub.calls == [] and "does not fit the runs" in capsys.readouterr().err
 
 
-def test_an_older_record_is_read_as_what_it_is(tmp_path, capsys, hub, known, monkeypatch):  # noqa: F811
-    """0.9.0-rc5 did not ask for the other core, and its record says nothing about it. It is still a pass, and only
-    the scripts of its own commit can store it."""
-    folder = _results(tmp_path)
-    body = json.loads((folder / "results.json").read_text(encoding="utf-8"))
-    assert not any("otherCore" in run or "otherCoreTested" in run for run in body["runs"])
-    assert _post(folder, "--dry-run") == 0
-    monkeypatch.setattr(sys.modules["board_repeat_test"], "script_differs", lambda _commit: True)
-    assert _post(folder) == 1 and hub.calls == []
-    assert "is not the one of commit" in capsys.readouterr().err
+def _one(value, som="E1M-AEN803"):
+    """One counted flash says `value`. `...`: it says nothing, as in a record of 0.9.0-rc5."""
+    def change(body):
+        body["som"], run = som, [r for r in body["runs"] if r["stage"] == "flash"][7]
+        run["otherCoreTested"] = value
+        if value is ...:
+            del run["otherCoreTested"]
+    return change
+
+
+@pytest.mark.parametrize("change", [
+    _one(...), _one("no"), _one("yes"), _one(1), _one(None), _one(None, None), _one(None, "E1M-AEN801"),
+    _one(None, "x"), _one(..., "E1M-AEN701"), _one("no", "E1M-AEN701")])
+def test_only_a_clear_yes_of_each_flash_is_stored(tmp_path, capsys, hub, known, change):  # noqa: F811
+    assert _post(_results(tmp_path, change)) == 1 and hub.calls == []
+    assert "do not show that tan held the other Cortex-M55" in capsys.readouterr().err
+
+
+def test_a_module_without_the_rule_and_a_failed_test_are_stored(tmp_path, hub, known):  # noqa: F811
+    assert _post(_results(tmp_path, _one(None, "E1M-AEN701"))) == 0
+
+    def fail(body):
+        _one(...)(body)
+        body["runs"][5]["result"], body["exitCode"] = "failed", 1
+
+    assert _post(_results(tmp_path, fail)) == 1
+    assert [row["state"] for row in hub.stored[COMMIT]] == ["failure", "success"]  # the newest first
+
+
+def test_an_older_record_is_still_read_as_a_pass(tmp_path):
+    """0.9.0-rc5 did not ask for the other core. Only the scripts of its own commit can store its record."""
+    body = json.loads((_results(tmp_path) / "results.json").read_text(encoding="utf-8"))
+    for run in body["runs"]:
+        del run["otherCoreTested"]
+    assert brt.verdict(brt.Report(**{n: body[n] for n in brt.Report.__dataclass_fields__})) == (0, [])

@@ -164,7 +164,8 @@ py -3.12 python\scripts\board_repeat_test.py --confirm --write-flash `
 `--atoc-unqueryable`,** and tan must not have a question in any of its runs. A run with a question
 stops with `flash.atoc-replacement-unacknowledged`, and the test does not pass. That happens when the
 board starts another program that the flash projects do not have, such as Linux. Use a board without one.
-To test tan up to 0.9.0-rc4, add `--flash-arg=--confirm --flash-arg=--atoc-unqueryable`.
+With tan up to 0.9.0-rc5 the flash stage of this script always fails, because those versions do not hold the
+other Cortex-M55. Test them with the script of their own version.
 
 `tan flash` must also find alp-sdk. After `tan bootstrap` it does. If it reports
 `flash.sdk-root-not-found`, add `--ram-arg=--sdk-root=SDK --flash-arg=--sdk-root=SDK`.
@@ -239,7 +240,8 @@ A pass needs all of these:
   in three checks. The summary has a line with the number of flashes for each case.
 * On a module whose other Cortex-M55 tan can hold (E1M-AEN801 and E1M-AEN803), tan held it **and let it run
   again** in every counted flash (`state` is `held`, `released` is `true`). Otherwise the flash stage is "not
-  tested" and the exit code is 2, although the flashes were good. This does not apply to other modules.
+  tested" and the exit code is 2, although the flashes were good. **On other modules the flash stage cannot pass
+  yet:** tan cannot hold that core there (`state` is `not-known`), so the first flash fails.
 * That core was not left halted, with or without a warning. tan must say clearly what became of it: it runs again
   (`released`), which a check after the reset must show, or no core answers after the reset
   (`silentAfterReset`) and the boot list starts none (`startedByList` is `false`). `startedByList` is about the

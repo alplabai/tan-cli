@@ -420,7 +420,7 @@ def can_hold_other_core(sdk_root: Any, sku: str | None) -> bool:
     """Whether tan can hold a second Cortex-M55 of this module (tan-cli#1825). Also when that is not known: then
     tan must show it."""
     try:
-        return chip_of(sdk_root, sku)["silicon"] in PROVEN_PORTS
+        return chip_of(sdk_root, sku)["silicon"].lower() in PROVEN_PORTS  # as `size_measured` in tan
     except (OSError, ValueError, KeyError, TypeError):
         return True
 
