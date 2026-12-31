@@ -8,8 +8,9 @@ Measured with J-Link V10.16 on the M55-HP of an E1M-AEN803: READ (273 sessions, 
 2.39 s) and RELEASE (118, 1.33 s), all with the expected verdict and without a reset. In a later round the core
 stayed held in 25 of 25 tries, also after sessions with `connect` to the M55-HE. In 5 of them it had a running
 watchdog, which stands still while the core is held. After a write of a boot list without a program for the core, and
-a reset, its port gave no answer: every read failed, 3 to 42 s after the write session. Not measured: V9.74, the
-M55-HE through this path, and anything else after a real write to the flash memory."""
+a reset, its port gave no answer: every read failed, 3 to 42 s after the write session. In 30 real writes the core
+was halted directly before the write session, and still halted when J-Link had written and compared everything. Not
+measured: V9.74, and the M55-HE through this path."""
 from __future__ import annotations
 
 from enum import StrEnum
@@ -56,12 +57,13 @@ GOES_ON = frozenset({Port.SILENT, Port.ANOTHER})
 # Measured without a write, on the same module: a held M55-HP runs again after J-Link's reset (`RSetType 2`, `r`;
 # 10 of 10) and after the pin reset of `tan reset` (5 of 5). The first READ began 0.17 to 0.51 s after the reset
 # session (9 of 15), or 6.50 to 6.78 s after it with a compare session in between (6 of 15), and the core always
-# answered. No code depends on this: tan reads the port after the reset
-# (`other_core_plan.at_end`), because another module or a real write can differ.
+# answered. After a real write and its reset it ran again in 23 of 23 flashes, with a program for both cores in the
+# new boot list. No code depends on this: tan reads the port after the reset (`other_core_plan.at_end`), because
+# another module can differ.
 
 #: Bit 25 of DHCSR, S_RESET_ST: the core was reset since DHCSR was read the last time. Only with this mark does
 #: tan believe that the reset after the write reached the core, and only then may it release it or say that it
 #: runs. The first READ after the reset had it in 15 of 15 resets (0x03150000), the next one not any more. A
-#: compare session with `connect` to the M55-HE in between did not clear it (6 of 6). NOT MEASURED YET AFTER A
-#: REAL WRITE: if the write session read DHCSR of this core, every good write would end with a warning.
+#: compare session with `connect` to the M55-HE in between did not clear it (6 of 6), and the write session did not
+#: either: the first READ after a real write had it in 23 of 23 flashes with a reset (0x03110000).
 RESET_MARK = dhcsr.S_RESET_ST

@@ -728,8 +728,9 @@ the middle of it, for example with its watchdog. So on an Ensemble E8, `tan flas
 other one, through its own debug port, in short J-Link sessions. They send no `connect`, because a `connect` that
 fails resets the board. The three sessions in the table were measured on the M55-HP of an E1M-AEN803 with J-Link
 V10.16. There, the port of the M55-HP gave no answer after a write of a boot list that starts no program on that
-core, and a reset. Not measured yet: J-Link V9.74, the same sessions on the M55-HE, and a held core during a real
-write.
+core, and a reset. In 30 real writes on that module the M55-HP was halted directly before the write session, and
+still halted when J-Link had written and compared everything. Not measured yet: J-Link V9.74, and the same sessions
+on the M55-HE.
 All other sessions of the flash use the J-Link flash device of the write (`jlink_flash_device`). When its name ends
 with the core, for example `_HE`, they can only take that core. **When it names no core, J-Link looks for one again
 in each session**, so it can take the held core and let it go on at the end. Then tan never says `held` and always
@@ -747,10 +748,10 @@ The order is: `other core check`, `other core halt`, the halt check and all read
 `other core halt`, tan writes nothing without it. When the old data had changed and tan writes a second time, it
 repeats only that last check and sends no new `other core halt`. When the J-Link flash device names no core, tan
 learns from the halt check which one J-Link halts (`haltCheck.coreProof.dtcmKb`), so the first two sessions come
-after it. Then the halt check runs once more and must show the same core. All this makes a flash about 7 s longer,
-with the check after the reset: three checks of 1.40 s and one `other core halt` of 2.39 s, the measured averages.
-An `other core release` takes 1.33 s more. That leaves out the list of the probes, which tan reads before each of
-these sessions, and the second halt check. The whole time is not measured yet.
+after it. Then the halt check runs once more and must show the same core. All this makes a flash about 10 s longer,
+with the check after the reset and the lists of the probes that tan reads before each of these sessions. That was
+measured in 23 flashes of two programs and their boot list (8.8 to 11.7 s of about 31 s each). An `other core
+release` takes 1.33 s more, and the second halt check comes on top; neither was needed in these flashes.
 
 | What the checks find | What tan does |
 |---|---|
@@ -805,8 +806,9 @@ the end of the write. Then it proves nothing, and tan does as without the mark.
 
 A read of DHCSR clears the mark. On an E1M-AEN803 with J-Link V10.16, the first check after a reset had it in 15 of
 15 resets, and the next check had not. A session that compares the flash memory in between did not clear it (6 of 6).
-All this is not measured after a flash write yet: if the write session clears the mark, a good flash ends with the
-warning of the second or fourth row.
+After a real write it is the same: in 23 of 23 flashes with a reset the first check had the mark, the core ran, and
+tan had to send no `other core release`. The new boot list started a program on both cores in all of them. If a write
+session clears the mark on another module, a good flash ends with the warning of the second or fourth row.
 
 `tan reset` restarts the board, and the halted core too. That was measured on an E1M-AEN803 (5 of 5), not on other
 modules. If its program does not run after that, switch the board's power off and on. Do neither while a flash of
