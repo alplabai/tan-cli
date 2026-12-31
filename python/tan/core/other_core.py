@@ -13,8 +13,9 @@ The order around a write: READ until `settle` says `proven`, HOLD, READ for `jud
 has halted. Reading DHCSR clears its mark of a reset, so nothing else may read it between HOLD and that READ,
 and that READ is not repeated.
 
-Measured with J-Link V10.16 on an E1M-AEN803: READ on the M55-HP, without the last read of TAR. HOLD, RELEASE,
-a port that does not answer, and V9.74 are not measured yet."""
+Measured with J-Link V10.16 on the M55-HP of an E1M-AEN803: READ (273 sessions), HOLD (121) and RELEASE (118),
+all with the expected verdict and without a reset. Not measured: this READ at a port that does not answer, V9.74,
+the M55-HE through this path, and a held core across a reset or a real write."""
 from __future__ import annotations
 
 from collections.abc import Sequence

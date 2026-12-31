@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """tan-cli#1825: the M55 that a write does not halt, held through its own debug port.
 
-READ is recorded with J-Link V10.16 (`jlink_transcripts/V10.16/other-core-read.txt`), but without its last read
-of TAR (`READ`). HOLD, RELEASE and V9.74 are not recorded yet: their answers here come from `_Chip`, a small
-model of the debug port that answers in the recorded form. It shows what the scripts do, not that the board
-does the same."""
+READ, HOLD and RELEASE on the M55-HP are recorded with J-Link V10.16 (`jlink_transcripts/V10.16/other-core-*.txt`).
+What no board has shown yet comes from `_Chip`, a small model of the debug port that answers in the recorded form:
+a port without an answer, lines without effect, the M55-HE, a reset. It shows what the scripts do, not that the
+board does the same. V9.74 is not recorded."""
 from __future__ import annotations
 
 import itertools
@@ -21,12 +21,14 @@ from tan.core.probe_plan import AEN_DTCMCR
 from tan.core.ram_run import HE_AP_ADDR, HP_AP_ADDR, M55_CPUID
 
 RECORDED = Path(__file__).resolve().parents[1] / "fixtures" / "jlink_transcripts"
-FILE = (RECORDED / "V10.16" / "other-core-read.txt").read_text(encoding="utf-8")
-#: The answers to the lines that came after the recording, in the recorded form of the other TAR.
+FILES = {name: (RECORDED / "V10.16" / f"other-core-{name}.txt").read_text(encoding="utf-8")
+         for name in ("read", "read-held", "hold", "release", "read-reset-mark")}
+#: In this order, one after the other: READ, HOLD, READ, RELEASE.
+READ, HOLD, READ_HELD, RELEASE = (FILES[name] for name in ("read", "hold", "read-held", "release"))
+#: The last read of TAR in READ. `read-reset-mark` is older than these lines.
 TAR_AGAIN = ("J-Link>ReadAP 1\nReading AP register 1 = 0xE000EDF0 (0 read repetitions needed)\n"
              "J-Link>ReadDP 3\nReading DP register 3 = 0xE000EDF0 (0 read repetitions needed)\n")
 _LAST_TAR = "Writing AP register 1 = 0xE000EDF0 (0 write repetitions needed)\n"
-READ = FILE.replace(_LAST_TAR, _LAST_TAR + TAR_AGAIN)
 HP = oc.Port("m55_hp", HP_AP_ADDR, 1024.0)
 HE = oc.Port("m55_he", HE_AP_ADDR, 256.0)
 HEAD = ("exec DisableAutoUpdateFW", "si SWD", "speed 1000")
@@ -56,24 +58,56 @@ def read(text, port=HP, code=0, stderr=""):
 
 # ── the recorded READ ───────────────────────────────────────────────────────
 
-def test_the_recording_with_two_answers_made_by_hand_is_the_script_and_proves_the_core():
-    sent = [block.splitlines()[0].removeprefix("J-Link>") for block in BLOCKS]
-    assert ap.script(HEAD, oc.read_steps(HP)) == "\n".join(sent) + "\n"
-    assert read(READ) == oc.Result(State.PROVEN, None, 0x03150000, None, 0x4C013477)
+@pytest.mark.parametrize("text, steps", [
+    (READ, oc.read_steps), (READ_HELD, oc.read_steps), (HOLD, oc.hold_steps), (RELEASE, oc.release_steps)],
+    ids=["read", "read-held", "hold", "release"])
+def test_a_recording_is_the_whole_script(text, steps):
+    sent = [line.removeprefix("J-Link>") for line in text.splitlines() if line.startswith("J-Link>")]
+    assert ap.script(HEAD, steps(HP)) == "\n".join(sent) + "\n"
+
+
+@pytest.mark.parametrize("text, judge, state, before, after", [
+    (READ, oc.judge_read, State.PROVEN, None, 0x00150000), (READ, oc.judge_held, State.FREE, None, 0x00150000),
+    (HOLD, oc.judge_hold, State.HALT_TAKEN, 0x00150000, 0x00130003),
+    (READ_HELD, oc.judge_read, State.PROVEN, None, 0x00130003),
+    (READ_HELD, oc.judge_held, State.HELD, None, 0x00130003),
+    (RELEASE, oc.judge_release, State.FREE, 0x00130003, 0x05150000)],
+    ids=["read", "read free", "hold", "read-held", "read-held held", "release"])
+def test_the_verdict_on_each_recording(text, judge, state, before, after):
+    found = judge(HP, text, "", 0)
+    assert (found.state, found.before, found.dhcsr, found.dpidr) == (state, before, after, 0x4C013477)
+    assert judge(HE, text, "", 0).state is State.NOT_PROVEN  # it asked the other port
+    assert judge(HP, text, "", 1).state is State.NOT_PROVEN
+
+
+def test_a_recorded_read_in_other_forms():
+    assert read(READ) == oc.Result(State.PROVEN, None, 0x00150000, None, 0x4C013477)
     assert read(READ, stderr="jlink-run: text of a wrapper\nTAN_JLINK_STARTS=1\n").state is State.PROVEN
     assert read(READ.replace("\n", "\r\n")).state is State.PROVEN
 
 
-def test_the_recording_has_no_private_numbers():
-    assert "S/N: 000000000\n" in FILE and "0d 00h 00m 00s" in FILE
-    assert not re.search(r"/home|jlink-run|USB_PATH|603\d{6}", FILE)
+@pytest.mark.parametrize("name", FILES)
+def test_a_recording_has_no_private_numbers(name):
+    text = FILES[name]
+    assert "S/N: 000000000\n" in text and "0d 00h 00m 00s" in text
+    assert "Firmware: J-Link compiled" in text and "Hardware version: V0.00\n" in text
+    assert not re.search(r"/home|jlink-run|USB_PATH|603\d{6}", text)
 
 
-def test_a_recording_with_every_line_is_still_missing():
-    """When there is one, for V10.16 or V9.74, the test above must run with the file alone."""
-    assert READ != FILE and READ.count(TAR_AGAIN) == 1 and TAR_AGAIN not in FILE
-    assert read(FILE).state is State.NOT_PROVEN
-    assert not (RECORDED / "V9.74" / "other-core-read.txt").exists()
+def test_the_recorded_mark_of_a_reset():
+    """From a core whose DHCSR nobody had read since its reset. The two answers about TAR are made by hand."""
+    old = FILES["read-reset-mark"]
+    assert TAR_AGAIN not in old and READ.count(TAR_AGAIN) == 1
+    assert read(old).state is State.NOT_PROVEN  # not every line of the script
+    marked = old.replace(_LAST_TAR, _LAST_TAR + TAR_AGAIN)
+    assert read(marked) == oc.Result(State.PROVEN, None, 0x03150000, None, 0x4C013477)
+    found = oc.judge_held(HP, marked, "", 0)
+    assert (found.state, found.reason) == (State.NOT_PROVEN, "the core was reset")
+
+
+def test_v9_74_is_still_not_recorded():
+    """When it is, `FILES` must have both versions."""
+    assert not list((RECORDED / "V9.74").glob("other-core-*"))
 
 
 def test_unknown_lines_change_nothing():
@@ -157,12 +191,12 @@ class _Chip:
     """Two M55s behind two ports. `skip`: this line of the script has no effect at all, and J-Link's
     answer is a good one, or `Reading failed.` with `says=True`."""
 
-    def __init__(self, select=0, csw=0x43800042, tar=0, dead=(), status=0x03150000):
+    def __init__(self, select=0, csw=0x03800042, tar=0, dead=(), status=0x00150000):
         self.select, self.dead = select, dead
         self.csw = {HP.address: csw, HE.address: csw}
         self.tar = {HP.address: tar, HE.address: tar}
         self.status = {HP.address: status, HE.address: status}
-        self.buffer, self.error, self.read_ok, self.wrote = 0, 0, 0, []
+        self.buffer, self.error, self.read_ok, self.wrote = 0, 0, 0x40, []
         self.halts = True
         self.reset_in_sleep = False
         #: This access to a port fails (the first one is 1), and with it all later ones.
@@ -214,8 +248,8 @@ class _Chip:
         self.wrote.append((port, address, value))
         self.written = value
         if address == oc.DHCSR and self.csw[port] & 7 == 2:
-            held = 0x00030003 if self.halts else 0x00010003
-            self.status[port] = 0x01100000 | (held if value & 2 else 0x00010000)
+            held = 0x00130003 if self.halts else 0x01110003
+            self.status[port] = held if value & 2 else 0x05150000
         self._step(port)
         return value
 
@@ -265,19 +299,23 @@ class _Chip:
         return "".join(out)
 
 
-def test_the_model_answers_like_the_recording():
-    model = _Chip().run(oc.read_steps(HP))
-    assert ap.answers(oc.read_steps(HP), model).values == ap.answers(oc.read_steps(HP), READ).values
+def test_the_model_answers_like_the_recordings():
+    """One board after the other session, as recorded."""
+    chip = _Chip()
+    for text, steps in ((READ, oc.read_steps), (HOLD, oc.hold_steps), (READ_HELD, oc.read_steps),
+                        (RELEASE, oc.release_steps)):
+        assert ap.answers(steps(HP), chip.run(steps(HP))).values == ap.answers(steps(HP), text).values
 
 
 KINDS = {
     "hold": (oc.hold_steps, oc.judge_hold, State.HALT_TAKEN, [oc.HALT]),
     "release": (oc.release_steps, oc.judge_release, State.FREE, [oc.GO]),
 }
+RECORDING = {"hold": HOLD, "release": RELEASE}
 
 
 def _chip(kind, **left):
-    return _Chip(status=0x00130003 if kind != "hold" else 0x03150000, **left)
+    return _Chip(status=0x00130003 if kind != "hold" else 0x00150000, **left)
 
 
 def _held(chip, port=HP):
@@ -297,7 +335,7 @@ def test_a_good_session(kind, port):
     found = judge(port, chip.run(steps(port)), "", 0)
     assert (found.state, found.reason, found.dpidr) == (state, None, 0x4C013477)
     assert chip.wrote == [(port.address, oc.DHCSR, key) for key in keys]
-    assert found.before == (0x03150000 if kind == "hold" else 0x00130003)
+    assert found.before == (0x00150000 if kind == "hold" else 0x00130003)
     assert _held(chip, port).state is (State.HELD if kind == "hold" else State.FREE)
 
 
@@ -424,13 +462,13 @@ def test_a_port_without_an_answer_is_told_from_a_doubt():
     assert found.state is State.SILENT_ONCE and "0x00200000" in found.reason
     assert "not running" not in found.reason
     for silent in ("0x00000000", "0xFFFFFFFF"):
-        dead = re.sub(r"(?<=[AD]P register 3 = )0x(411FD220|00000059|03150000)", silent, READ)
+        dead = re.sub(r"(?<=[AD]P register 3 = )0x(411FD220|00000059|00150000)", silent, READ)
         assert read(dead).state is State.SILENT_ONCE
         for line in ("ReadAP 0", "WriteAP 1 0xE000ED00", "ReadDP 1"):  # one of them fails too
             assert read(_failing(dead, line)).state is State.NOT_PROVEN
         assert read(dead.replace("0xF0000040", "0xF0000060")).state is State.NOT_PROVEN
         assert read(re.sub(r"0x03800042", silent, dead)).state is State.NOT_PROVEN  # CSW, but a good IDR
-    words = ("0x411FD220", "0x00000059", "0x03150000")
+    words = ("0x411FD220", "0x00000059", "0x00150000")
     for word in words:
         assert read(READ.replace(word, "0x00000000")).state is State.NOT_PROVEN
         others = "|".join(set(words) - {word})
@@ -450,7 +488,7 @@ def _failing(text, line):
 
 def test_failed_reads_of_a_core_that_answers_are_not_silence():
     only_two = re.sub(r"Reading AP register 3 = 0x(411FD220|00000059) .*", "Reading failed.", READ)
-    assert only_two.count("Reading failed.") == 2 and "0x03150000" in only_two
+    assert only_two.count("Reading failed.") == 2 and "0x00150000" in only_two
     assert read(only_two).state is State.NOT_PROVEN
 
 
@@ -493,7 +531,7 @@ def _look(state, dpidr=0x4C013477):
 def _silent_look(kind):
     if kind == "failed":
         return read(_Chip(dead=(HP.address,)).run(oc.read_steps(HP)))
-    return read(re.sub(r"(?<=[AD]P register 3 = )0x(411FD220|00000059|03150000)", kind, READ))
+    return read(re.sub(r"(?<=[AD]P register 3 = )0x(411FD220|00000059|00150000)", kind, READ))
 
 
 @pytest.mark.parametrize("kinds", list(itertools.product(("failed", "0x00000000", "0xFFFFFFFF"), repeat=3)))
@@ -506,12 +544,12 @@ def test_three_looks_must_show_the_same_kind_of_silence(kinds):
 
 def test_two_kinds_of_silence_in_one_look_are_not_silence():
     mixed = READ.replace("0x411FD220", "0x00000000").replace("0x00000059", "0x00000000")
-    assert read(mixed.replace("0x03150000", "0xFFFFFFFF")).state is State.NOT_PROVEN
+    assert read(mixed.replace("0x00150000", "0xFFFFFFFF")).state is State.NOT_PROVEN
 
 
 @pytest.mark.parametrize("name", ["tar", "tar-dhcsr"])
 def test_silence_at_another_address_is_not_silence(name):
-    silent = re.sub(r"(?<=[AD]P register 3 = )0x(411FD220|00000059|03150000)", "0x00000000", READ)
+    silent = re.sub(r"(?<=[AD]P register 3 = )0x(411FD220|00000059|00150000)", "0x00000000", READ)
     good = {"tar": "0xE000ED00", "tar-dhcsr": "0xE000EDF0"}[name]
     wrong = re.sub(rf"(Reading .P register \d = ){good}", r"\g<1>0xE000EDF4", silent)
     assert wrong != silent and read(silent).state is State.SILENT_ONCE
@@ -563,11 +601,11 @@ def test_the_written_word_is_no_answer_of_the_core(kind):
 
 
 def test_a_core_that_was_halted_only_at_the_end_is_no_good_hold():
-    text = _Chip().run(oc.hold_steps(HP))
     at = [step.name for step in oc.hold_steps(HP)].index("at-once")
-    blocks = re.split(r"(?m)^(?=J-Link>)", text)
+    blocks = re.split(r"(?m)^(?=J-Link>)", HOLD)
     for i in (at, at + 1):
-        blocks[i - len(oc.hold_steps(HP))] = blocks[i - len(oc.hold_steps(HP))].replace("0x01130003", "0x01110003")
+        blocks[i - len(oc.hold_steps(HP))] = blocks[i - len(oc.hold_steps(HP))].replace("0x00130003", "0x01110003")
+    assert "".join(blocks).count("0x01110003") == 2 and "".join(blocks).count("0x00130003") == 2
     assert oc.judge_hold(HP, "".join(blocks), "", 0).state is State.NOT_PROVEN
 
 
@@ -588,7 +626,7 @@ def test_the_word_of_dtcmcr_is_no_dhcsr():
     he = READ.replace("0x00200", "0x00300").replace("0x00000059", "0x00000049")
     assert dhcsr.is_real(0x49)
     assert read(he, HE).state is State.PROVEN
-    assert read(he.replace("0x03150000", "0x00000049"), HE).state is State.NOT_PROVEN
+    assert read(he.replace("0x00150000", "0x00000049"), HE).state is State.NOT_PROVEN
 
 
 def test_a_reset_after_the_hold_is_seen():
@@ -624,9 +662,9 @@ def test_a_port_that_does_not_answer_after_a_hold_stops_the_write():
     (0x00130003, 0x00130003, State.NOT_PROVEN), (0x01110000, 0x01110000, State.NOT_PROVEN),
     (0x01110001, 0x01110000, State.NOT_PROVEN)])
 def test_a_release_needs_a_held_core_and_no_debug_after_it(before, after, state):
-    start, key, end = _Chip(status=before).run(oc.release_steps(HP)).rpartition(f"J-Link>WriteAP 3 0x{oc.GO:08X}")
-    assert end.count("= 0x01110000") == 2
-    found = oc.judge_release(HP, start + key + end.replace("= 0x01110000", f"= 0x{after:08X}"), "", 0)
+    assert RELEASE.count("= 0x00130003") == RELEASE.count("= 0x05150000") == 2
+    text = RELEASE.replace("= 0x00130003", f"= 0x{before:08X}").replace("= 0x05150000", f"= 0x{after:08X}")
+    found = oc.judge_release(HP, text, "", 0)
     if before == after == 0x01110000:
         assert "not held before" in found.reason
     assert found.state is state
@@ -639,9 +677,8 @@ def test_another_last_address_in_a_read_is_no_proof():
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_another_address_in_tar_is_no_proof(kind):
-    steps, judge, _state, _keys = KINDS[kind]
-    text = _chip(kind).run(steps(HP))
-    wrong = re.sub(r"(Reading .P register \d = )0xE000EDF0", r"\g<1>0xE000EDF4", text)
+    _steps, judge, _state, _keys = KINDS[kind]
+    wrong = re.sub(r"(Reading .P register \d = )0xE000EDF0", r"\g<1>0xE000EDF4", RECORDING[kind])
     found = judge(HP, wrong, "", 0)
     assert (found.state, found.reason) == (State.NOT_PROVEN, "TAR is 0xE000EDF4")
 
@@ -649,9 +686,9 @@ def test_another_address_in_tar_is_no_proof(kind):
 @pytest.mark.parametrize("name", ["before", "at-once", "dhcsr"])
 @pytest.mark.parametrize("said", ["0x00000000", "0xFFFFFFFF"])
 def test_a_dhcsr_without_a_core_is_neither_free_nor_held(name, said):
-    for steps, judge, _state, _keys in KINDS.values():
+    for kind, (steps, judge, _state, _keys) in KINDS.items():
         names = [step.name for step in steps(HP)]
-        blocks = re.split(r"(?m)^(?=J-Link>)", _Chip(status=0x00130003).run(steps(HP)))
+        blocks = re.split(r"(?m)^(?=J-Link>)", RECORDING[kind])
         for at, known in enumerate(names, start=len(blocks) - len(names)):
             if known == name:
                 blocks[at] = re.sub(r"= 0x[0-9A-F]{8}", f"= {said}", blocks[at])
@@ -669,8 +706,8 @@ def test_the_buffer_after_a_failed_read_does_not_count():
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_an_address_step_in_csw_is_no_proof(kind):
-    steps, judge, _state, _keys = KINDS[kind]
-    text = re.sub(r"(Reading .P register \d = )0x03800042", r"\g<1>0x038000D2", _chip(kind).run(steps(HP)))
+    _steps, judge, _state, _keys = KINDS[kind]
+    text = re.sub(r"(Reading .P register \d = )0x03800042", r"\g<1>0x038000D2", RECORDING[kind])
     found = judge(HP, text, "", 0)
     assert (found.state, found.reason) == (State.NOT_PROVEN, "CSW is 0x038000D2")
 
