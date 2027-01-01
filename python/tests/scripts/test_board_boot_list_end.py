@@ -3,6 +3,7 @@
 and `--compare`. The simulated bench is that of `test_board_boot_list_test.py`."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -85,8 +86,8 @@ def test_an_open_flash_stops_before_the_first_write(bench, group, readable):
     given = _area("B4") if "B4" in group else _real(bench, "B1")
     for more in ([], ["--despite-open-run"]):
         assert STOPPED_RESET in _refused(bench, *given, *BY_PROBE, *more, name=f"out{len(more)}")
-        said = (bench.tmp / f"out{len(more)}" / "results.json").read_text(encoding="utf-8")
-        assert str(made.path) in said and bench.reads == 0 and ble.notes() == []
+        said = json.loads((bench.tmp / f"out{len(more)}" / "results.json").read_text(encoding="utf-8"))
+        assert str(made.path) in "\n".join(said["details"]) and bench.reads == 0 and ble.notes() == []
 
 
 def test_an_open_flash_is_found_after_the_first_read_names_the_probe(bench):

@@ -819,6 +819,7 @@ def test_an_open_flash_stops_the_stage_before_its_first_run(tmp_path, stage, ser
     assert bool(runs) is not stops
     if stops:
         assert code == 2 and f"so tan can stop the {stage} stage with a question" in text
-        assert str(made.path) not in text and str(made.path) in json.dumps(record)
+        assert made.path.name not in text and "flash-backups" not in text  # no part of a local path
+        assert str(made.path) in "\n".join(record["details"])
     else:
         assert code == 3

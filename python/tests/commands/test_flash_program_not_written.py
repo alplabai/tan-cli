@@ -102,7 +102,7 @@ def test_a_failed_raw_write_and_then_a_shorter_program_at_its_address(tmp_path, 
     done = CliRunner().invoke(app, args)
     body = json.loads(done.stdout)
     assert done.exit_code == 1 and [i["code"] for i in body["issues"]] == ["flash.earlier-flash-open"]
-    assert str(old.path) in done.stdout and jlink.scripts == []
+    assert str(old.path) in body["issues"][0]["message"] and jlink.scripts == []
     shutil.move(old.path, tmp_path / "kept")
     done = CliRunner().invoke(app, args)
     assert done.exit_code == 0 and "flash.earlier-flash-open" not in done.stdout and jlink.reset_scripts()
