@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """tan-cli#1731: `tan probe` and `tan reset` at random moments of a `tan flash`, with real processes
 and signals. Whatever the moment is, no J-Link starts beside another one on the same probe, and none
-while the probe can restart. The moments come from the seed of `test_flash_random_signals.py`."""
+while the probe can restart. `tan reset` also stops while the record of that flash is open, and only then. The
+moments come from the seed of `test_flash_random_signals.py`."""
 from __future__ import annotations
 
 import json
@@ -23,6 +24,9 @@ from tests.commands.test_flash_random_signals import RUNS, SEED, START, _order, 
 
 #: Why another command may refuse, and nothing else.
 WHY = {"flash.probe-busy", "flash.jlink-still-running", "flash.probe-not-found"}
+
+#: Why `tan reset` may refuse too, while the board may hold an incomplete program, and what says yes in advance.
+OPEN, ALLOW = "flash.earlier-flash-open", "--allow-incomplete-flash"
 
 #: The return code of a tan that SIGKILL ended. Windows has no such signal.
 KILLED = -getattr(signal, "SIGKILL", 9)
@@ -55,9 +59,30 @@ def _id_of_the_write(flash) -> list[str]:
             if json.loads(path.read_text(encoding="utf-8")).get("session") == str(flash.session)]
 
 
-def _command(flash, what: str, name: str, session_s: float) -> subprocess.Popen:
+def _open_folder(flash) -> str | None:
+    """The folder of the record that says so, from the record itself. A flash that ended well leaves none."""
+    paths = [path.parent for path in flash.state.glob("tan/flash-backups/2*/manifest.json")
+             for made in [json.loads(path.read_text(encoding="utf-8"))]
+             if made["state"] == "open" and not made.get("writeGood")]
+    assert len(paths) <= 1 and not (paths and flash.tan.returncode == 0), (paths, flash.said())
+    return str(paths[0]) if paths else None
+
+
+def _check_refusal(flash, what: str, name: str, body: dict) -> None:
+    """`OPEN`: only from `tan reset`, only for the record that is open, and no J-Link was started. No other
+    flash follows, so a record that was open then is open now."""
+    folder = _open_folder(flash)
+    assert what == "reset" and folder is not None, (what, folder, body)
+    assert {i["code"] for i in body["issues"] if i["severity"] == "error"} == {OPEN}, body
+    assert body["data"]["earlierFlash"]["folder"] == folder, body
+    assert not [run for run, *_rest in _order(flash) if run == name], (name, _order(flash))
+    assert name not in flash.lines("lists"), name
+
+
+def _command(flash, what: str, name: str, session_s: float, *args: str) -> subprocess.Popen:
     argv = [what if part == flash.what else part for part in flash._argv("json")]
     env = {**flash._env(name), "TAN_TEST_WAIT_S": "1", "TAN_TEST_SESSION_S": str(session_s)}
+    env["TAN_TEST_ARGS"] = " ".join([env.get("TAN_TEST_ARGS", ""), *args])
     return subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, start_new_session=True)
 
@@ -65,7 +90,7 @@ def _command(flash, what: str, name: str, session_s: float) -> subprocess.Popen:
 @posix
 @pytest.mark.parametrize("n", range(RUNS))
 def test_other_commands_at_any_moment(tmp_path, n):
-    dice = random.Random(f"others-{SEED}-{n}")
+    dice, allow = random.Random(f"others-{SEED}-{n}"), random.Random(f"allow-{SEED}-{n}")
     flash = Flash(tmp_path)
     flash.what, start = ("write", "raw")[n % 2], START[n % 2]  # both tell when J-Link has ended
     (tmp_path / ("usb" if n % 4 < 2 else "unlisted")).touch()
@@ -78,10 +103,11 @@ def test_other_commands_at_any_moment(tmp_path, n):
     def more(count):
         for _ in range(count):
             what = dice.choice(["probe", "reset"])
-            others.append((what, _command(flash, what, f"{what}{len(others)}", dice.uniform(0, 0.8))))
+            name, yes = f"{what}{len(others)}", [ALLOW] if what == "reset" and allow.random() < 0.3 else []
+            others.append((what, name, yes, _command(flash, what, name, dice.uniform(0, 0.8), *yes)))
             time.sleep(dice.uniform(0, 0.5))
             if dice.random() < 0.3:
-                others[-1][1].send_signal(dice.choice([signal.SIGKILL, signal.SIGINT]))
+                others[-1][-1].send_signal(dice.choice([signal.SIGKILL, signal.SIGINT]))
 
     if before:
         more(1)
@@ -92,13 +118,17 @@ def test_other_commands_at_any_moment(tmp_path, n):
         flash.tan.kill()
     more(2)
     flash.tan.wait(WAIT_S)
-    done = [(what, proc, *proc.communicate(timeout=WAIT_S)) for what, proc in others]
+    done = [(name, what, yes, proc, *proc.communicate(timeout=WAIT_S)) for what, name, yes, proc in others]
     case = (f"{flash.what} {start} killed={kill_flash} before={before} {_order(flash)} "
-            f"{[(w, p.returncode, o[-300:], e[-300:]) for w, p, o, e in done]} {flash.said()}")
-    for _what, proc, out, _err in done:
+            f"{[(w, y, p.returncode, o[-300:], e[-300:]) for w, _w, y, p, o, e in done]} {flash.said()}")
+    for name, what, yes, proc, out, _err in done:
         if proc.returncode == 1 and out:
-            errors = {i["code"] for i in json.loads(out)["issues"] if i["severity"] == "error"}
-            assert errors <= WHY | {"cli.interrupted"}, case
+            body = json.loads(out)
+            errors = {i["code"] for i in body["issues"] if i["severity"] == "error"}
+            if OPEN in errors and not yes:
+                _check_refusal(flash, what, name, body)
+            else:
+                assert errors <= WHY | {"cli.interrupted"}, case
     if _writes(_order(flash), "first"):
         until((tmp_path / "done").exists, "the end of the write")
         flash.complete()
@@ -110,11 +140,18 @@ def test_other_commands_at_any_moment(tmp_path, n):
     # The commands work again, and nothing of them is left.
     end = time.monotonic() + WAIT_S
     for what in ("probe", "reset"):
+        refused = False
         while True:
-            proc = _command(flash, what, "last", 0)
+            name = f"last-{what}{'-yes' * refused}"
+            proc = _command(flash, what, name, 0, *[ALLOW] * refused)
             out, err = proc.communicate(timeout=WAIT_S)
             if proc.returncode == 0:
                 break
+            if OPEN in {i["code"] for i in json.loads(out)["issues"]}:
+                assert not refused, (case, out, err)
+                _check_refusal(flash, what, name, json.loads(out))
+                refused = True
+                continue
             codes = {i["code"] for i in json.loads(out)["issues"]}
             assert codes & WHY and time.monotonic() < end, (case, out, err)
             ids = re.findall(r"--jlink-ended (\w{8})", out.decode())
@@ -123,9 +160,40 @@ def test_other_commands_at_any_moment(tmp_path, n):
                 flash.env["TAN_TEST_ARGS"] = f"--jlink-ended {ids[0]}"  # what tan told the user to do
             time.sleep(0.2)
         flash.env.pop("TAN_TEST_ARGS", None)
+        assert refused is (what == "reset" and _open_folder(flash) is not None), (case, out, err)
     order = _order(flash)
     assert _alone(order) and flash.lines("gap") == flash.lines("beside") == [], (case, order)
     assert not list(flash.state.glob("tan/jlink-notes/*.json")), case
+
+
+@posix
+@pytest.mark.parametrize("start", ["direct", "counted"])
+def test_the_flag_never_gets_past_a_running_jlink(tmp_path, start):
+    """`--allow-incomplete-flash` answers one question only, and that one comes last."""
+    flash = Flash(tmp_path)
+    (tmp_path / "usb").touch()
+    _start_as(tmp_path, start)
+
+    def reset(name, *args):
+        proc = _command(flash, "reset", name, 0, *args)
+        body = json.loads(proc.communicate(timeout=WAIT_S)[0])
+        return proc.returncode, {i["code"] for i in body["issues"] if i["severity"] == "error"}, body
+
+    flash.start(start_new_session=True).half()
+    before = _order(flash)
+    assert reset("busy", ALLOW)[:2] == (1, {"flash.probe-busy"})
+    flash.tan.kill()
+    flash.tan.wait(WAIT_S)
+    assert reset("runs", ALLOW)[:2] == (1, {"flash.jlink-still-running"}) and _order(flash) == before
+    flash.go()
+    until((tmp_path / "done").exists, "the end of the write")
+    end = time.monotonic() + WAIT_S
+    while (said := reset("no"))[1] & WHY and time.monotonic() < end:
+        time.sleep(0.2)
+    assert said[:2] == (1, {OPEN})
+    _check_refusal(flash, "reset", "no", said[2])
+    assert reset("yes", ALLOW)[:2] == (0, set()) and "yes" in {run for run, *_rest in _order(flash)}
+    assert _open_folder(flash)  # a yes does not close the record
 
 
 @pytest.mark.parametrize("changed, accepted", [
