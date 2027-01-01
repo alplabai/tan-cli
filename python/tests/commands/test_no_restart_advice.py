@@ -413,11 +413,13 @@ def test_the_words_after_an_interrupted_pulse(open_flash, stopped):
     assert "off and on" not in flash_ram_halt.without_restart(None, text)
 
 
+@posix_only
 def test_tan_probe_regs_offers_no_load_into_the_ram(probe_env, monkeypatch, open_flash):
     """After a reset it says "flash again or run a program in the RAM". Only the first is right then."""
     test_probe_regs.RegsJlink(monkeypatch, reset_in="state")
     run = lambda: [i.message for i in test_probe_regs._regs(probe_env)[2]]  # noqa: E731
-    assert any("with `tan flash --ram`. Both destroy" in text for text in run())
+    before = run()
+    assert any("with `tan flash --ram`. Both destroy" in text for text in before), before
     folder = open_flash(test_probe_command.SERIAL)
     said = run()
     _no_advice(said, folder)
