@@ -29,7 +29,7 @@ from tan.commands.flash_ram_sessions import (
 from tan.commands.flash_read_session import HALT, NO_HALT
 from tan.commands.flash_watchdog import earlier_flash
 from tan.commands.jlink_process import _Signals
-from tan.core import core_proof, dhcsr
+from tan.core import core_proof, dhcsr, ram_cache
 from tan.core import jlink_session as js
 from tan.core.flow_d_sectors import halt_failed
 from tan.core.jlink_read_script import Only
@@ -48,7 +48,7 @@ _RESTARTS = (
     ("so run `tan reset` again", f"so run `tan reset {ALLOW_FLAG}` again"),  # it is held in reset
     (RESET_RESTORES, ""), (", and `tan reset` starts it again", ""),
     (" Switch that board off and on to start it again.", ""),
-    ("Run `tan reset`, then run", "Run"), ("Run `tan reset`, then try again", "Try again"),
+    ("Run `tan reset`, then run", "Run"), (ram_cache.RESET_ADVICE, "Try again"),
     (". Run `tan reset`, then retry", ""),
     (" Run `tan reset`, which starts both cores from the flash memory again, before you run anything else.", ""),
     ("then run `tan reset` and ", "then "),

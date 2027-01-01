@@ -350,13 +350,13 @@ def test_the_scripts_are_the_proven_recipe_and_hold_no_mram_address():
     assert load == [
         f"SelectEmuBySN {SERIAL}", "si SWD", "speed 4000", "device Cortex-M55",
         "exec InhibitConnectRetries = 1", "connect", "halt", "mem32 0xE000EDF0, 0x1", "Regs",
-        "WReg MSPLIM_S 0x00000000", "WReg PSPLIM_S 0x00000000", "RReg MSPLIM_S", "RReg PSPLIM_S",
-        "WReg CONTROL_S 0x00000000", "WReg MSP_S 0x20003000",
+        "exec SetRestartOnClose = 0", "WReg MSPLIM_S 0x00000000", "WReg PSPLIM_S 0x00000000", "RReg MSPLIM_S",
+        "RReg PSPLIM_S", "WReg CONTROL_S 0x00000000", "WReg MSP_S 0x20003000",
         *(f"w4 0x{a:08X} 0xFFFFFFFF" for a in NVIC_WORDS),
         "w4 0xE000E010 0x0", "w4 0xE000ED04 0x0A000000", "w4 0xE000ED94 0x0",
         "loadbin /t/image.bin 0x0, noreset", "mem32 0x0, 0x2", "setpc 0x100",
-        "WReg XPSR 0x01000000", "Regs", "mem32 0xE000EDF0, 0x1", "go", "mem32 0xE000EDF0, 0x1",
-        "exit",
+        "WReg XPSR 0x01000000", "Regs", "mem32 0xE000EDF0, 0x1", "exec SetRestartOnClose = 1", "go",
+        "mem32 0xE000EDF0, 0x1", "exit",
     ]
     read = ram_run.read_script(pre, 0x20001000, 0x10000 + 8).splitlines()
     assert read[-1] == "exit"
@@ -414,8 +414,9 @@ def test_a_ram_run_loads_runs_and_reports_the_console(tmp_path, monkeypatch):
     assert str(tmp_path / "build") not in loadbin
     assert not Path(entry["ram"]["stagedImage"]).exists()  # removed with the entry
     assert all(e == stub for e in jl.exes)
-    # No MRAM address. The set/way values of the cache writes (tan-cli#1698) are no addresses.
-    lines = [ln for s in jl.scripts for ln in s.splitlines() if not ln.startswith("w4 0xE000EF74 ")]
+    # No MRAM address. The value of a `w4` is no address (tan-cli#1750).
+    lines = [" ".join(ln.split()[:2]) if ln.startswith("w4 ") else ln
+             for s in jl.scripts for ln in s.splitlines()]
     assert not any("0x8" in w[:3] for ln in lines for w in ln.split())
     assert Path(entry["jlink"]["transcriptPath"]).name.startswith("ram_run-m55_he-")
 
@@ -1242,7 +1243,7 @@ def test_the_default_load_script_has_no_sleep_and_waits_before_the_read(tmp_path
     assert rc == 0
     load = _load_lines(jl)
     assert load[-3:] == ["go", "mem32 0xE000EDF0, 0x1", "exit"]
-    assert not any(l.startswith("Sleep") for l in load)
+    assert not any(l.startswith("Sleep") for l in load[load.index("go"):])
     assert sleeps == [2.5]
     assert data["entries"][0]["ram"]["holdSession"] is False
 
@@ -1286,7 +1287,8 @@ def test_hold_needs_a_console_read_and_otherwise_stays_off(tmp_path, monkeypatch
     jl = FakeJlink(monkeypatch)
     rc, data, issues, _l, _s = _run(tmp_path, ram_console=False, ram_wait=2.5)
     assert rc == 0
-    assert not any(l.startswith("Sleep") for l in _load_lines(jl))
+    load = _load_lines(jl)
+    assert not any(l.startswith("Sleep") for l in load[load.index("go"):])
     assert data["entries"][0]["ram"]["holdSession"] is False
     assert "session close" not in _trcena(issues)[0].message
 
@@ -1624,8 +1626,8 @@ def test_a_command_tan_sent_without_an_echo_is_a_problem():
 
 
 _CHANGED = (
-    "; the previous firmware was halted and its registers may have been changed, "
-    "`tan reset` restores the board"
+    "; the previous firmware was halted and its registers may have been changed, and the core "
+    "should stay halted, `tan reset` restores the board"
 )
 
 
@@ -1638,6 +1640,10 @@ def test_the_target_state_follows_the_transcript():
     assert state("probe is busy\n") == ""
     assert state(CLEAN_LOAD) == "the image is running in an untrusted state"
     no_go = CLEAN_LOAD.replace("J-Link>go\n", "")
+    assert state(no_go) == (
+        "`go` was not sent, but J-Link may have started the image when it closed the session, so it may be "
+        "running in an untrusted state, `tan reset` restores the board")
+    no_go = CLEAN_LOAD.partition("J-Link>exec SetRestartOnClose = 1")[0] + "Script processing completed.\n"
     assert state(no_go) == f"the image was not started and RAM may be partly written{_CHANGED}"
     # The script of that log had no register writes.
     assert state(ISSUE_1610_LOAD) == "the image was not started and RAM may be partly written"
@@ -1699,12 +1705,16 @@ def test_an_active_exception_is_named_before_another_failed_check(tmp_path, monk
 
 def test_the_load_script_is_the_one_the_bench_ran():
     """The sha256 is that of the script d870ffc40 generates for the blink image, before the
-    three reads that prove the start (tan-cli#1703) and the one after `halt` (tan-cli#1743). A
+    three reads that prove the start (tan-cli#1703), the one after `halt` (tan-cli#1743) and the two
+    lines about the end of the session (tan-cli#1750, no bench run yet). A
     change here means that the recipe needs a new bench run."""
     image = ram_run.RamImage(0, 0x47EC, 0x2000A2C8, 0x47ED, 64, None)
     pre = ram_run.preamble(SERIAL, 4000, "Cortex-M55", ap_addr=ram_run.HE_AP_ADDR)
     script = ram_run.load_script(pre, "/t/image.bin", image)
     dhcsr = "mem32 0xE000EDF0, 0x1\n"
+    for line in (ram_run.KEEP_HALTED, ram_run.LET_RUN):
+        assert script.count(f"{line}\n") == 1
+        script = script.replace(f"{line}\n", "")
     script = script.replace(f"Regs\n{dhcsr}go\n{dhcsr}", "go\n", 1).replace(
         f"halt\n{dhcsr}", "halt\n", 1)
     assert "EDF0" not in script and hashlib.sha256(script.encode()).hexdigest() == (

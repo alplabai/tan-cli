@@ -90,7 +90,7 @@ def test_the_lines_of_a_ram_load():
     plain = ram_run.load_script(["connect"], "i.bin", image).splitlines()
     armed = ram_run.load_script(["connect"], "i.bin", replace(image, watchdog=HE)).splitlines()
     halt, load = plain.index("halt") + 2, plain.index("loadbin i.bin 0x0, noreset")
-    take = plain.index(ram_run.takeover_lines(image)[0])
+    take = plain.index(ram_run.KEEP_HALTED)
     # Up to the gates, only the registers of the watchdog and the pending NMI are written.
     assert not [line for line in plain[halt:take] if line.startswith(("w", "W"))]
     assert armed == [
@@ -359,7 +359,7 @@ def test_a_session_without_the_lines_is_judged_as_before():
 def test_a_ram_load_needs_the_gates():
     """The recorded load, with the recorded lines before its first change of the core."""
     text = with_halt((RECORDED / "ram-start-caches.txt").read_text(encoding="utf-8"))
-    plain = ram_run.RamImage(0x0, 0x1A2C, 0x20006718, 0x1A2D, 58372, None, reset_caches=True)
+    plain = ram_run.RamImage(0x0, 0x1A2C, 0x20006718, 0x1A2D, 58372, None)
     image = replace(plain, watchdog=HE)
     assert load_problem(text, plain) is None
     assert "did not show before the write that the watchdog was off" in load_problem(text, image)

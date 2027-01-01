@@ -224,7 +224,8 @@ for the MAC-weighted `computeOnNpuPctMax` figure, see
 flag tan loads nothing. It loads an ITCM-linked image over J-Link and runs it
 without touching MRAM and without a reset: peripherals keep the state the previous
 firmware left. The caches are the exception: tan switches them off and empties them before the load, as
-after a reset, so an image built with `CONFIG_DCACHE=n` runs without the data cache. This takes about 9 s. `ram.caches` has the
+after a reset, so an image built with `CONFIG_DCACHE=n` runs without the data cache. For that the core runs a small routine
+of tan in its ITCM, which tan checks first. `ram.caches` has the
 CCR register before and after that. When J-Link reports no cache size, or one that tan does not support, tan
 leaves this out and warns with `flash.ram-caches-not-reset`. If the core is inside an exception when tan halts it, the run fails; run
 `tan reset`, then retry (see [`docs/setools.md`](setools.md)). When tan's J-Link session ends it clears `DEMCR.TRCENA`

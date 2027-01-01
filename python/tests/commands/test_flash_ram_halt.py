@@ -82,7 +82,9 @@ def test_the_halt_is_proven_and_kept_before_the_load(tmp_path, monkeypatch):
     at = load.index("halt")
     assert load[at + 1] == "mem32 0xE000EDF0, 0x1" and not any(
         ln.startswith(("w4", "WReg", "loadbin")) for ln in load[:at + 2])
-    assert not any("SetRestartOnClose" in ln for ln in load)
+    first = next(n for n, ln in enumerate(load) if ln.startswith("WReg "))
+    assert [n for n, ln in enumerate(load) if "SetRestartOnClose" in ln] == [first - 1, load.index("go") - 1]
+    assert load[first - 1].endswith("= 0") and load[load.index("go") - 1].endswith("= 1")
     assert entry["ram"]["haltCheck"].pop("coreProof")  # `test_flash_core_proof.py`
     assert entry["ram"]["haltCheck"] == {"halted": True, "dhcsr": "0x00130003", "tries": 1}
     assert "sessionRetries" not in entry["jlink"]

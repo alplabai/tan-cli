@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any, Callable
 
 from tan.commands import flash_cmd as fc
@@ -41,12 +42,13 @@ from tan.core.jlink_read_script import Only
 from tan.core.jlink_session import Cause, Kind, Outcome
 from tan.core.ram_fault import read_fault
 from tan.core.ram_load_check import (
-    halt_problem, keep_halted_problem, reset_fallbacks, stayed_halted_problem,
+    halt_problem, image_may_run, keep_halted_problem, reset_fallbacks, stayed_halted_problem,
 )
 from tan.core.ram_preflight import PreflightWording, ram_run_wording, wrapper_in_use
 from tan.core.ram_run import (
     FAULT_LINES,
     HE_AP_ADDR,
+    RamImage,
     ap_verdict,
     ap_pin_lines,
     attached_core,
@@ -66,6 +68,14 @@ CHECKED, HP_CORE, OTHER_CORE, OTHER_BOARD = "checked", "hp-core", "other-core", 
 #: tan-cli#1639: J-Link crashed in the last attempt of the board check.
 CODE_JLINK_CRASHED = "flash.jlink-crashed"
 _NOT_LOADED = "Nothing was loaded."
+
+
+def with_cache_reset(image: RamImage, staged: str) -> RamImage:
+    """`image` with the cache reset (`ram_cache`) and its files in the folder of the `staged` image."""
+    folder = os.path.dirname(staged)
+    for name, data in ram_cache.FILES.items():
+        Path(folder, name).write_bytes(data)
+    return replace(image, reset_caches=True, cache_folder=folder)
 
 
 def record_reset_fallbacks(report: dict[str, Any], label: str, text: str) -> None:
@@ -521,11 +531,11 @@ class RamSessions:
         # A crash can lose the echo of `loadbin`, so only a proof that nothing ran counts.
         if any(o.started and not touched_no_target(o.stdout, o.stderr) for o in res.outputs):
             self.notes += self.load_notes
-        # A load that came to `go` started the core. One that was cut off before leaves it halted,
-        # also when nothing was written yet.
+        # A load that came to `go` started the core, and J-Link can do that too. One that was cut off
+        # before leaves it halted, also when nothing was written yet.
         place, self.changed = self._place(res), not all(
             _changed_nothing(out, script) for out in res.outputs)
-        if any("go" in commands(o.text) for o in res.outputs):
+        if any("go" in commands(o.text) or image_may_run(o.stdout) for o in res.outputs):
             self.halted = [p for p in self.halted if p != place]
         elif self.changed:
             self.halted = _added(self.halted, place)

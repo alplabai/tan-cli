@@ -321,7 +321,7 @@ def test_a_raw_write_stops_at_the_gate(tmp_path, monkeypatch):
 # ── --ram ───────────────────────────────────────────────────────────────────
 
 #: The first line that changes the core for the new program.
-TAKEOVER = "J-Link>WReg MSPLIM_S 0x00000000\n"
+TAKEOVER = "J-Link>exec SetRestartOnClose = 0\n"
 
 
 def test_a_ram_load_switches_it_off_first(tmp_path, monkeypatch):
@@ -331,7 +331,7 @@ def test_a_ram_load_switches_it_off_first(tmp_path, monkeypatch):
     assert rc == 0, entry["message"]
     (script,) = [s for s in jl.scripts if "loadbin" in s]
     lines = _short(script)
-    halt, take = lines.index("halt") + 2, lines.index("WReg MSPLIM_S 0x00000000")
+    halt, take = lines.index("halt") + 2, lines.index("exec SetRestartOnClose = 0")
     assert lines[halt : halt + len(STOP)] == STOP and lines[take - len(GATES) : take] == GATES
     start = next(n for n, line in enumerate(lines) if line.startswith("setpc"))
     assert lines[start - 2 : start] == [AFTER[0], "w4 0x40100000 0xFFFFFFFF"]

@@ -16,6 +16,7 @@ from tan.core.jlink_session import BOARD_MAY_BE_RESET, BOARD_WAS_RESET
 from tan.core.ram_run import (
     DHCSR_LINE,
     KEEP_HALTED,
+    LET_RUN,
     WRITE_FAILED,
     XPSR_LINE,
     RamImage,
@@ -27,6 +28,8 @@ from tan.core.watchdog import found_in
 from tan.core.ram_start import (
     CORE_WORDS,
     _answers,
+    _odd,
+    _rejected,
     check_session,
     read_start,
     start_problem,
@@ -95,11 +98,13 @@ def takeover_problem(transcript: str, image: RamImage, *, missing_is_problem: bo
     A register must come back as `NAME = <value written>`, a word as `Writing <value> ->
     <address>` (the write only: ICSR does not read back as written). A command without an
     echo did not run; `missing_is_problem=False` is for a session that stopped early. With
-    `image.reset_caches` the CCR must also read back as reset (`ram_cache.problem`)."""
+    `image.reset_caches` the routine must also have emptied the caches (`ram_cache.run_problem`), and
+    the CCR must read back as reset (`ram_cache.problem`)."""
     written: dict[str, int] = {}
-    answers = _answers(transcript)  # once: with the cache lines there are over 1000 commands
+    answers = _answers(transcript)
     first = {echo: "\n".join(lines) for echo, lines in reversed(answers)}
-    for echo in (*takeover_lines(image), XPSR_LINE):
+    routine = (ram_cache.XPSR_LINE,) if image.reset_caches else ()
+    for echo in (*takeover_lines(image), *routine, XPSR_LINE):
         words = echo.split()
         answer = first.get(echo)
         if answer is None:
@@ -117,7 +122,13 @@ def takeover_problem(transcript: str, image: RamImage, *, missing_is_problem: bo
             return f"J-Link did not confirm `{echo}`: {' | '.join(answer.splitlines()) or 'no output'}"
     if not image.reset_caches:
         return None
-    return ram_cache.problem(ram_cache.readings(answers), missing_is_problem=missing_is_problem)
+    for echo in ram_cache.START_LINES:
+        if echo not in first and missing_is_problem:
+            return f"J-Link did not run `{echo}`: the transcript has no echo of it"
+        if refused := _rejected(f"`{echo}`", _odd(first.get(echo, "").splitlines())):
+            return refused
+    return (ram_cache.run_problem(answers, missing_is_problem=missing_is_problem)
+            or ram_cache.problem(ram_cache.readings(answers), missing_is_problem=missing_is_problem))
 
 
 def halt_problem(transcript: str) -> str | None:
@@ -133,7 +144,7 @@ def halt_problem(transcript: str) -> str | None:
 
 
 def keep_halted_problem(transcript: str) -> str | None:
-    """Why the core may run again when the halt session ends, or `None`: J-Link refused the
+    """Why the core may run again when a halt or load session ends, or `None`: J-Link refused the
     setting. V10.16 answers `OK (returned: 1)` and V9.74 nothing, and both keep the core halted
     (recorded: `fixtures/jlink_transcripts/*/halt-check.txt`). `transcript` is J-Link's own output.
     DHCSR proves the halt, here and again in the load session (tan-cli#1743)."""
@@ -153,8 +164,9 @@ def stayed_halted_problem(transcript: str) -> str | None:
 
 def exception_problem(transcript: str, *, unread_is_problem: bool = True) -> str | None:
     """Why the halted core cannot take a new image: an exception was active (IPSR not 0)
-    before `loadbin`, or, with `unread_is_problem`, no IPSR was printed."""
-    halted = transcript.partition("J-Link>halt")[2].partition("J-Link>loadbin")[0]
+    before `loadbin`, or, with `unread_is_problem`, no IPSR was printed. What the core shows after tan's
+    own routine ran is not from the old program (`ram_cache.run_problem`)."""
+    halted = transcript.partition("J-Link>halt")[2].partition("J-Link>loadbin")[0].partition("J-Link>SetPC")[0]
     found = re.findall(r"\bIPSR = ([0-9A-Fa-f]{3})\b", halted)
     active = next((v for v in found if int(v, 16)), None)
     if active is None and (found or not unread_is_problem):
@@ -192,6 +204,33 @@ def vector_problem(transcript: str, image: RamImage) -> str | None:
     )
 
 
+def _core_now(transcript: str) -> str:
+    """What the core does after a session that stopped behind the first write. "should": no board run
+    has shown yet that `KEEP_HALTED` holds there (tan-cli#1750)."""
+    answers = _answers(transcript)
+    sent = [command for command, _ in answers]
+    if KEEP_HALTED not in sent:
+        return ""
+    if exec_error(transcript, KEEP_HALTED):
+        return ", and the core may run again"
+    # A `halt` that failed has an echo too, so only what was read behind the last one counts.
+    last = max((n for n, command in enumerate(sent) if command == "halt"), default=len(sent))
+    said = {command: "\n".join(lines) for command, lines in answers[last:]}
+    words = dhcsr.samples(said.get(DHCSR_LINE, ""))
+    halted = dhcsr.proves_halt(words[-1]) if words else re.search(r"^PC = ", said.get("Regs", ""), re.M)
+    if halted and "g" not in sent[last:]:
+        return ", and the core should stay halted"
+    return ", and the core may be in the cache routine of tan" if "g" in sent else ", and the core may be running"
+
+
+def image_may_run(transcript: str) -> bool:
+    """Without `go`: J-Link lets the core run when it closes the session, and `setpc` already points to
+    the image."""
+    sent = commands(transcript)
+    return any(line.startswith("setpc ") for line in sent) and (
+        LET_RUN in sent or exec_error(transcript, KEEP_HALTED) is not None)
+
+
 def target_state(transcript: str, image: RamImage) -> str:
     """What a FAILED load session left behind, from what its stdout proves. Empty when
     J-Link echoed no command at all."""
@@ -203,9 +242,12 @@ def target_state(transcript: str, image: RamImage) -> str:
         return f"the image was {stopped}" if stopped else "the image is running in an untrusted state"
     if _GO_ECHO.search(transcript):
         return "`go` was sent, so the core may be running in an untrusted state"
+    if image_may_run(transcript):
+        return ("`go` was not sent, but J-Link may have started the image when it closed the session, so it "
+                f"may be running in an untrusted state{RESET_RESTORES}")
     partly = " and RAM may be partly written" if "J-Link>loadbin " in transcript else ""
     changed = (  # "may": the first write can itself be the one J-Link rejected
-        f"; {PREVIOUS_HALTED} and its registers may have been changed{RESET_RESTORES}"
+        f"; {PREVIOUS_HALTED} and its registers may have been changed{_core_now(transcript)}{RESET_RESTORES}"
         if f"J-Link>{takeover_lines(image)[0]}" in transcript else ""
     )
     if "Script processing completed." not in transcript:
@@ -229,6 +271,7 @@ def _session_problem(transcript: str, image: RamImage, stderr: str) -> str | Non
     problem = (
         check_session(everything, loadbin=False) or start_problem(transcript)
         or halt_problem(transcript) or takeover_problem(transcript, image) or unchecked(transcript)
+        or keep_halted_problem(transcript)
         or (image.watchdog and found_in(transcript, image.watchdog.base).problem)
     )
     if problem:
