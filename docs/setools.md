@@ -2265,7 +2265,7 @@ each of the 1024 lines of the data cache, which took about 9 s. So the core does
 | `SetPC 0x40`, `WReg XPSR 0x41000000`, `g` | run it: DCCISW (clean and invalidate) for each of the 4 ways and 256 sets, then ICIALLU (invalidate the instruction cache), each with its barriers |
 | `Sleep 100`, `mem32 0xE000EDF0, 0x1` | DHCSR must show that the core halted itself, without a reset or a lockup |
 | `halt`, `Regs` | stop a routine that did not end, and read its results |
-| `verifybin cache-result.bin 0xD8` | the gate before the load: the routine writes `7A17501C` there only when all is good. Otherwise the word is still 0, J-Link ends the script, and nothing is loaded |
+| `verifybin cache-result.bin 0xD8` | the gate before the load: the routine writes `7A17501C` there only when all is good. Otherwise the word is still 0, J-Link ends the script, and nothing is loaded. Three rarer failures pass this gate, see below |
 | `mem32 0xE000ED14, 0x1` | CCR must read `00000201` |
 
 The routine checks R2, R4 and R5 of this table itself before it writes the word. The registers say what was wrong,
@@ -2300,6 +2300,9 @@ directly before `go` (`ccrBeforeStart`); `null` is a value that was not read, al
   lets the unchanged old program run on. `exec SetRestartOnClose = 1`, SEGGER's default, stands directly before
   `go`, so that a session with a started image ends as before. If J-Link stops between these two lines, it can start
   the image itself, and the message says so.
+* In three rarer cases the result word is right, and tan sees the failure only after the image was loaded and
+  started: the routine writes its result and then does not end, or an exception was already active when the core
+  was halted (two cases). The run then fails with `flash.ram-failed`.
 * When `ccrBeforeLoad` or `ccrBeforeStart` is not `0x00000201`, the run fails with `flash.ram-failed`. J-Link
   Commander cannot compare a value that it only reads, so tan sees this after the session. The image is
   then usually already running, in an untrusted state, and the message says so.
@@ -2326,7 +2329,8 @@ What is measured and what is not:
 | An image built with `CONFIG_DCACHE=n` runs with the data cache off, one with `CONFIG_DCACHE=y` with it on | measured with that older method: 5 of 5 runs of each image with each version |
 | A core that halts itself at a `BKPT` in the ITCM after `go` shows it in DHCSR and `Regs` in the same session | recorded with J-Link V9.74 and V10.16 |
 | The routine makes the load session shorter | measured with J-Link V10.16: 3.51 s, and 12.70 s with the older method (median of 3 runs each) |
-| With the routine, data that was only in the cache reaches the memory | measured with J-Link V10.16, 1024 dirty lines (32 KiB) in SRAM0, one run: 0 lines lost. A build that discards the cache instead lost all 1024 |
+| With the routine, data that was only in the cache reaches the memory | measured with J-Link V10.16, 1024 dirty lines (32 KiB) in SRAM0: 0 lines lost in one run; a second run gave no verdict, because reading the cache tags disturbed the memory. A build that discards the cache instead lost all 1024 |
+| The routine empties the data cache | measured with J-Link V10.16: 1024 of 1024 lines valid before, 0 of 1024 after the next load with the routine |
 | A load session that stops behind `exec SetRestartOnClose = 0` leaves the core halted, and a started image still runs after the normal end, also with `--watch`, `--ram-console` and `TAN_FLASH_RAM_HOLD=1` | **not proven on a board yet**. Recorded only for the halt check, which writes nothing: the core stayed halted |
 
 The measurements were made on the M55-HE of one E1M-AEN803 with J-Link V9.74 and V10.16 on Linux. Limits:
