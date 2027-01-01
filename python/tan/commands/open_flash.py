@@ -6,51 +6,19 @@ The record of that flash is on this PC, so no J-Link starts before the answer. `
 `OpenFlash` with the lock of the probe, after the refusal for a J-Link that may still write: no flag and
 no answer gets around that one. The record is not changed.
 
-The record is compared by the serial number only, as everywhere (`flash_old_records.can_be`): the same probe
+The record is compared by the serial number only, as everywhere (`open_flash_record.can_be`): the same probe
 can be at another USB port now. A probe or a record without one can be any, so tan asks then, too, and says
 that it cannot tell. `tan model ab` loads two times and asks at most once, before the first load
 (`model_device_cmd.run_device_ab`): a typed yes counts for the same question of the second load, and another
 question stops the command there."""
 from __future__ import annotations
 
-import os
 from typing import Any
 
 from tan.commands import flash_options
-from tan.commands.flash_old_records import newest_open, probe_key
-from tan.core import flash_backup as backup
 from tan.core import open_flash_question as words
 from tan.core.boot_list_question import FLAG, NOT_YES, TERMINAL
-from tan.core.jlink_probe import canon_serial
-from tan.core.old_data_question import Saved
-
-#: `earlierFlash` of a run without a folder to name.
-_KEYS = ("folder", "entry", "created")
-
-
-def find(command: str, serial: str | None, usb_path: str | None) -> tuple[str, dict[str, Any]] | None:
-    """What may happen, and the facts for the JSON output. `None`: no open flash can be of this board."""
-    try:
-        store = backup.default_store(os.environ)
-    except backup.StoreError:
-        return None  # without that folder no flash could start either
-    ours = probe_key(serial, usb_path)
-    try:
-        records, damaged = backup.read_store(store)
-    except backup.StoreError as err:
-        return words.about_unread(command, str(err)), dict.fromkeys(_KEYS)
-    if (record := newest_open(records, ours)) is not None:
-        saved = Saved(str(record.path), record.created, record.probe_serial or "", record.usb_path or "")
-        same = bool(ours[0]) and canon_serial(saved.serial) == ours[0]
-        return words.about_record(command, record.entry, saved, same, usb_path or ""), dict(
-            zip(_KEYS, (saved.path, record.entry, record.created)))
-    for found in reversed(damaged):
-        theirs = backup.raw_manifest(found.path).get("probeSerial")
-        if not (ours[0] and isinstance(theirs, str) and theirs and canon_serial(theirs) != ours[0]):
-            return words.about_unread(command, f"{found.path}: {found.reason}"), {
-                **dict.fromkeys(_KEYS), "folder": str(found.path)}
-    return None
-
+from tan.core.open_flash_record import find
 
 class OpenFlash:
     """For one run. `given.incomplete`: `--allow-incomplete-flash`. `report`: gets `earlierFlash`."""

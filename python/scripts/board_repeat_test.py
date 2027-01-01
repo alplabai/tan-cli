@@ -46,6 +46,8 @@ from board_repeat_judge import (  # noqa: E402
     read_image, read_ram_image, second_reads, session_transcripts, transcript_paths, without_serials,
     wrapper_repeats)
 from tan.core.jlink_session import Kind, command_limit_s, time_limit_s  # noqa: E402
+from tan.core.open_flash_question import TEST  # noqa: E402
+from tan.core.open_flash_record import find  # noqa: E402
 from tan.core.ram_run import PROVEN_PORTS, apertures_for  # noqa: E402
 from tan.core.size import resolve_variant, sram_banks  # noqa: E402
 
@@ -1125,11 +1127,22 @@ class Test:
             return False
         return run["stage"] != "warm-up" or "held" in run["otherCore"] or self.both_listed is False
 
+    def check_open_flash(self, why: str) -> None:
+        """Refuse while an earlier flash of this board may be incomplete. tan can stop then, because this test
+        cannot answer its question, and not always in the first run: the flash stage asks only when it comes
+        to a sector that has lost data, and that can be in the second project, after a write."""
+        serial = self.serial or self.args.probe_serial
+        found = find(TEST, serial, self.board.get("usbPath") or self.args.probe_usb_path)
+        if found is not None:
+            raise CannotRun(f"an earlier `tan flash` of this board may be incomplete, so {why}. This test wrote "
+                            "nothing to the flash memory", found[0])
+
     def stage(self, stage: str) -> None:
         planned, failures = self.report.planned[stage], 0
         steps = [(stage, number) for number in range(1, planned + 1)]
         first = {"ram": "ram-warm-up", "flash": "warm-up"}.get(stage)
         if first:
+            self.check_open_flash(f"tan can stop the {stage} stage with a question")
             # Not counted: after it the board holds the other image, so that the first counted run
             # has to change it.
             steps.insert(0, (first, 1))

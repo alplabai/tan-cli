@@ -589,14 +589,11 @@ def session_runs(folder: str, programs: Sequence[str], log: str, over: bool) -> 
             f"runs{who} or has {log} open") + (
             f" The write is over, so {end}. Keep the board switched on, and run "
             "the same command again.")
-    return (
-        f"{jlink_still_running(folder)} J-Link{who} writes its output to {log}. "
-        f"{end_a_hanging_one('')}")
+    return f"{jlink_still_running(folder)} J-Link{who} writes its output to {log}. {end_a_hanging_one('')}"
 
 
 def sector_unread(addresses: Sequence[str]) -> str:
-    return _nothing(
-        "tan could not read the data beside the new program at " + ", ".join(addresses)) + (
+    return _nothing("tan could not read the data beside the new program at " + ", ".join(addresses)) + (
         " Run the same command again. If it fails again, contact Alp Lab support with the output "
         "of this run.")
 
@@ -606,22 +603,24 @@ BESIDE = "The data beside the new program"  # or the boot list: `flash_list_comp
 
 def old_data_changed(
     transcript: str | None, tried_again: bool, told_to_end: bool = False, what: str = BESIDE,
-) -> str:
-    """The check before the write failed two times, or one time and then the user pressed Ctrl-C, or
-    tan was `told_to_end`. That nothing was written is only what J-Link says."""
+    earlier: str | None = None) -> str:
+    """The check failed two times, or one time and then came Ctrl-C or `told_to_end`. That nothing was written
+    is only what J-Link says. `earlier`: as in `halt_refused`; then a load into the RAM is no good advice."""
+    ram, why_yes = ("", "") if earlier else (
+        ", or (on an Ensemble E8) stop the program on the board by starting a small program in RAM with "
+        "`tan flash --ram --allow-incomplete-flash`",
+        " That option is right here, because J-Link reported that nothing was written.")
     changed = f"{what} changed before the write"
     if not tried_again:
-        why = TOLD_TO_END if told_to_end else "you pressed Ctrl-C"
         return (
-            f"{changed}, and tan did not read the board again, because {why}. Keep the board "
-            "switched on and run the same command again.")
+            f"{changed}, and tan did not read the board again, because "
+            f"{TOLD_TO_END if told_to_end else 'you pressed Ctrl-C'}. Keep the board switched on and run the "
+            "same command again.")
     return (
         f"{changed}, also when tan tried again. Keep the board switched on. Probably a program on the "
-        "module writes there: the one that is on the board now, which runs between the J-Link "
-        "sessions, or Linux on the Cortex-A32 cores. A wrong read by J-Link can also cause this. Stop "
-        "Linux, or (on an Ensemble E8) stop the program on the board by starting a small program in RAM "
-        "with `tan flash --ram`, and then run the same command again at once. If it fails again, "
-        f"{_contact(transcript)}.")
+        "module writes there: the one that is on the board now, which runs between the J-Link sessions, or "
+        "Linux on the Cortex-A32 cores. A wrong read by J-Link can also cause this. Stop Linux"
+        f"{ram}, and then run the same command again at once.{why_yes} If it fails again, {_contact(transcript)}.")
 
 
 def old_data_unchecked(error: str, transcript: str | None, what: str = BESIDE) -> str:

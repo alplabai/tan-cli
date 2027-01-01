@@ -667,7 +667,8 @@ written ranges in a new J-Link session that writes nothing.
   core did not answer any more. `tan probe identify --attach` is such an access too, so it is no
   first step here. Run the same command again. If the core does not answer any more, that fails too,
   and tan cannot repair the board: do not switch it off, and contact Alp Lab support with the folder
-  that tan names. It has the data from before this flash.
+  that tan names. It has the data from before this flash. `tan reset` and a load into the RAM ask first in this
+  state: see [Restarting a board with an incomplete flash](#restarting-a-board-with-an-incomplete-flash-tan-cli1731).
 - **When J-Link crashes in a session that writes nothing** (halt check, read of the boot list, read-back
   or boot check), tan runs that session again, up to 3 times in total, but only when the output proves
   that J-Link had not reached the board. Measured with J-Link V9.74: exit status 139 right
@@ -1185,7 +1186,15 @@ these commands ask once while the record of such a flash is open:
   stops with `flash.earlier-flash-open` and exit 1.
 * A run that cannot ask (no terminal, `--non-interactive`, `--ci`, `--format json`) stops at once.
   `--allow-incomplete-flash` says yes in advance. Use it for one run and not in a fixed script.
+* If the repeated flash fails too, leave the board switched on and contact Alp Lab support with the folder that tan
+  names ([After a failed write](#after-a-failed-write)).
 * After a yes, the command does what it did before this question existed. The record stays open.
+* **When the question comes again after a good repeat:** a good flash closes the record only when it has the same
+  probe at the same USB port and the same chip ID, because two probes can have the same serial number. If you have
+  already repeated that flash, or it was another board, move the folder that the question names to another place. tan
+  does not delete it or close it by itself. When a later good flash with the same serial number covered the same places,
+  the question says so, with its USB port and time. If that later flash was of another board, this one can still be
+  incomplete: keep it switched on and repeat the earlier flash.
 * When a J-Link of the earlier flash may still write, the command stops with `flash.jlink-still-running`
   as before. This comes first, and `--allow-incomplete-flash` does not change it.
 * tan compares the serial number of the probe. A record with another serial number is of another
@@ -1199,8 +1208,12 @@ these commands ask once while the record of such a flash is open:
 * A record that tan cannot read counts, unless it still shows the serial number of another probe.
 * `--dry-run` and a `--ram` run without `--confirm` do not reach the board and do not ask.
 
-Only flashes with such a record count: Flow D and `--raw`. `tan probe` and `tan doctor` do not ask, and neither
-does `tan model` with a saved console (`--capture`, `--against-capture`), which does not reach the board.
+Only flashes with such a record count: Flow D and `--raw`. **`tan probe` and `tan doctor` do not ask, although their
+access to the board carries the same risk:** do not use them first on such a board. `tan model` with a saved console
+(`--capture`, `--against-capture`) does not reach the board and does not ask.
+
+After `flash.old-data-changed`, tan itself can advise `tan flash --ram --allow-incomplete-flash`. The option is right
+there, because J-Link reported that nothing was written. tan does not give this advice when an earlier flash is open.
 
 ### Interrupted runs and Windows
 

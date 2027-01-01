@@ -198,6 +198,10 @@ must not be used for anything else meanwhile. The script does not start
 while another board repeat test of the same user runs on this computer, also when that one uses
 another board. It does not notice other users, other computers or other programs.
 
+**The RAM and flash stages do not start while an earlier `tan flash` of the board may be incomplete** (exit code 2).
+tan could stop them with a question, in the flash stage also after the first write. `results.json` names the folder and
+what to do; see [Restarting a board with an incomplete flash](setools.md#restarting-a-board-with-an-incomplete-flash-tan-cli1731).
+
 **After the RAM stage the test program still runs on the board.** Reset or power-cycle the board to
 start its own program again.
 
@@ -410,6 +414,10 @@ python python/scripts/board_boot_list_test.py --sdk-root SDK --project flash-a -
   good `--compare`, `tan reset` ends that.
 * The next run on this probe starts only after a good `--compare`. Use `--despite-open-run` only
   when you have made sure yourself that the flash memory is right.
+* The script does not start while an earlier `tan flash` of the board may be incomplete, or when tan cannot read the
+  record of one: `tan reset` would refuse to run in the middle of the test, and the old content would not come back.
+  `--despite-open-run` does not change that. `results.json` names the folder and what to do; see
+  [Restarting a board with an incomplete flash](setools.md#restarting-a-board-with-an-incomplete-flash-tan-cli1731).
 * The script does not read its source again at the end, and a change in `board_boot_list_*.py` does not
   count as a local change in the summary. Leave the checkout as it is until the compare is done.
 * `summary.md` is for a public issue. Do not publish the rest: it holds the content of the board.

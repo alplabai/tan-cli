@@ -58,7 +58,10 @@ _RESTARTS = (
     (", or switch the board off and on", ""),
     ("Unplug the probe, plug it in and run the command again.", "Run the command again."),
     ("; only if the result is the same, unplug the probe and plug it in", ""),
-    (", or unplug it and plug it in", ""))
+    (", or unplug it and plug it in", ""),
+    # a load into the RAM can restart the chip, too (tan-cli#1731)
+    (" or, on an Ensemble E8, run a program that is known to be good with `tan flash --ram`. Both destroy the "
+     "state that you want to see.", ". That destroys the state that you want to see."))
 #: Measured with a crashing program: it runs on after these halts (E1M-AEN803, 6 of 6).
 NEVER_HALTED = f"the core did not halt in {HALT_TRIES} tries"
 

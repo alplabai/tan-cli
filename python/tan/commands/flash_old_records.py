@@ -33,8 +33,8 @@ from tan.core import old_data_question as questions
 from tan.core.flash_plan import FlashPlanError
 from tan.core.flow_d_report import hex_addr
 from tan.core.jlink_output import same_id
-from tan.core.jlink_probe import canon_serial
 from tan.core.old_data_question import KEEP, OTHER_BOARD, RESTORE, Question, Saved
+from tan.core.open_flash_record import can_be, newest_open, probe_key, record_key
 from tan.core.sector_pad import Region
 
 PROBE_BUSY = "flash.probe-busy"
@@ -56,26 +56,12 @@ class Refused(FlashPlanError):
         self.code, self.probe_code = code, probe_code
 
 
-def probe_key(serial: str | None, usb_path: str | None) -> tuple[str, str]:
-    return canon_serial(serial or ""), usb_path or ""
-
-
-def _key(record: backup.Record) -> tuple[str, str]:
-    return probe_key(record.probe_serial, record.usb_path)
-
-
-def can_be(record: backup.Record, ours: tuple[str, str]) -> bool:
-    """Only another serial number shows another probe: the same probe can be on another USB port
-    now, and a record without a probe can be of any."""
-    return not _key(record)[0] or not ours[0] or _key(record)[0] == ours[0]
-
-
 def writes_to_another(
     record: backup.Record, ours: tuple[str, str], attached: Collection[tuple[str, str]],
 ) -> bool:
     """Two probes can have the same serial number. While its J-Link runs, the probe of `record`
     stays where it is; so when both are on USB now, it is not the one of this run."""
-    probe = _key(record)
+    probe = record_key(record)
     return (probe[0] == ours[0] and "" not in (probe[1], ours[1]) and probe[1] != ours[1]
             and {(path, serial) for serial, path in (probe, ours)} <= {*attached}
             and bool(record.session)
@@ -131,15 +117,9 @@ def earlier_open(serial: str | None, usb_path: str | None) -> str:
         records, _damaged = backup.read_store(backup.default_store(os.environ))
         ours = probe_key(serial, usb_path)
         if (record := newest_open(records, ours)) is not None:
-            same = bool(ours[0]) and _key(record)[0] == ours[0]
+            same = bool(ours[0]) and record_key(record)[0] == ours[0]
             return messages.earlier_open(str(record.path), same)
     return ""
-
-
-def newest_open(records: Sequence[backup.Record], ours: tuple[str, str]) -> backup.Record | None:
-    """The newest flash that did not end well and can be of the board on the probe `ours`."""
-    return next((r for r in reversed(records) if r.state == backup.OPEN and not r.write_good
-                 and can_be(r, ours)), None)
 
 
 def may_be_open(serial: str | None, usb_path: str | None) -> str:
@@ -205,7 +185,7 @@ class OldRecords:
         """Give interrupted records their real name. The lock of their probe shows that no other
         tan is just saving them; without it they stay as they are."""
         for record in backup.unfinished(self.store):
-            probe = _key(record)
+            probe = record_key(record)
             if probe == self.ours:
                 backup.adopt(record)
             elif self._may_lock(probe):
@@ -225,7 +205,7 @@ class OldRecords:
         another or no USB path. A run saves its record before its J-Link starts, so without the
         lock this run could clear the mark of one that is alive."""
         held = {self.ours}
-        for probe in sorted({_key(r) for r in marked} - held):
+        for probe in sorted({record_key(r) for r in marked} - held):
             if not self._may_lock(probe):
                 continue
             if not locks.enter_context(
@@ -249,7 +229,7 @@ class OldRecords:
             r for r in marked if sessions.get(r.path) is not jlink_detached.Runs.NO
             and not (r.write_ended and r.session is None) and r.path not in self.first_said], ended)
         cleared = {}
-        for record in (r for r in marked if _key(r) in ended):
+        for record in (r for r in marked if record_key(r) in ended):
             # Before the mark goes: tan can be stopped in between. Without a USB path: the probe can
             # have another one now, and another probe can have the same serial number.
             if not record.write_ended and not (
@@ -282,7 +262,7 @@ class OldRecords:
             self.first_said |= dict.fromkeys((r.path for r in unknown), self._ask(
                 questions.about_jlink(
                     _saved(unknown), any(_has_data(r) for r in unknown), self.probe, seen is False,
-                    any(_key(r) not in ended for r in unknown), _script(unknown)),
+                    any(record_key(r) not in ended for r in unknown), _script(unknown)),
                 STILL_RUNNING))
             self.said = dict(self.first_said)
             self._look_for_jlink(marked)  # the answer can have taken two minutes
@@ -321,7 +301,7 @@ class OldRecords:
         # A good write of this probe hides the older records, but it is never a question itself.
         records = [
             r for r in self._usable() if self.said.get(r.path) != OTHER_BOARD
-            and (not r.write_good or _key(r) == self.ours)]
+            and (not r.write_good or record_key(r) == self.ours)]
         found = {
             base: [m for m in rerun.find_missing(base, data, regions, records)
                    if not m.record.write_good]
@@ -374,8 +354,8 @@ class OldRecords:
         """Only the user can know whether a record of another probe is of this board. After a good
         write there is never a question, and `KEPT` loses nothing."""
         said = self.said.get(record.path)
-        same = _key(record)[0] == self.ours[0] if record.write_good else (
-            _key(record) == self.ours != _UNNAMED)
+        same = record_key(record)[0] == self.ours[0] if record.write_good else (
+            record_key(record) == self.ours != _UNNAMED)
         return said in (RESTORE, KEEP) or said is None and same
 
     def close(self, regions: Sequence[Region], after: Mapping[int, bytes]) -> None:

@@ -23,10 +23,11 @@ import tan
 from tan.commands import flash_ram_halt, jlink_runner
 from tan.commands.jlink_process import Spawned
 from tan.core import flash_backup as backup
+from tan.core.open_flash_question import ALLOW_FLAG as FLAG
 from tan.core.sector_pad import Region
 from tests.commands import jlink_double
 from tests.commands import test_flash_sector_guard as sector_guard
-from tests.commands import test_monitor_break_uboot, test_probe_command, test_reset_command
+from tests.commands import test_monitor_break_uboot, test_probe_command, test_probe_regs, test_reset_command
 from tests.commands.test_doctor_jlink_connection import SERIAL as DOCTOR_SERIAL
 from tests.commands.test_doctor_jlink_connection import Bench
 from tests.commands.test_flash_ram import CLEAN_LOAD, SERIAL, FakeJlink, _run, _setup, core_check_out
@@ -159,6 +160,45 @@ def test_every_text_about_a_restart_is_known(monkeypatch):
                 unknown.append(f"{module}:{line}: {text}")
     assert not unknown, "\n".join(unknown)
     assert used == set(MAY_STAY), f"no longer there: {set(MAY_STAY) - used}"
+
+
+#: Every way in which tan speaks about a load into the RAM, which can restart the board, too (tan-cli#1731).
+LOADS_RAM = re.compile(r"flash --ram|`--ram`|tan model (run|ab)")
+#: A program for the RAM was built, or is the better choice. Nothing was started, and the question of that
+#: command itself says what to do first about an open flash.
+_RULE = "what the option can do, and no advice to use it now"
+_PLAN = "said about the project and before any J-Link; that command then asks about an earlier flash"
+RAM_MAY_STAY = {
+    ("core/link_refusal.py", "RAM-run {} with `tan flash --ram`"): _PLAN,
+    ("core/mram_link.py", "On an Ensemble E8 you can instead run it with `tan flash --ram`."): _PLAN,
+    ("commands/flash_options.py", "For `--ram`, `tan reset` and a live"): _HELP,
+    ("commands/flash_ram.py", "tan flash --ram [{}]"): "the name of the command, for another tan that waits",
+    ("commands/flash_ram_halt.py", "if it is, tan cannot use `--ram` on it, so build the program for the flash"): _RULE,
+    ("commands/model_device_live.py", "the only kind `tan flash --ram` runs"): _RULE,
+    ("core/one_slice.py", "tan flash --ram RAM-runs exactly one slice"): _RULE,
+    ("core/ram_run.py", "tan flash --ram supports only the M55 HE core for now"): _RULE,
+}
+
+
+def test_every_advice_to_load_into_the_ram_is_known(monkeypatch):
+    """While a record can be open, such an advice names the option, goes away (`_RESTARTS`), or is in
+    `RAM_MAY_STAY` with a reason. Else tan answers its own advice with a question."""
+    monkeypatch.setattr(flash_ram_halt, "earlier_flash", lambda _probe: " KEEP IT ON.")
+    root, unknown, used = Path(tan.__file__).parent, [], set()
+    for path in sorted(root.rglob("*.py")):
+        module = path.relative_to(root).as_posix()
+        if module.startswith(("planner/", "templates/")):
+            continue
+        for line, text in _texts(ast.parse(path.read_text(encoding="utf-8"))):
+            text = flash_ram_halt.without_restart(None, text).replace(f"`tan flash --ram {FLAG}`", "")
+            for key in RAM_MAY_STAY:
+                if key[0] == module and key[1] in text:
+                    text = text.replace(key[1], "")
+                    used.add(key)
+            if LOADS_RAM.search(text):
+                unknown.append(f"{module}:{line}: {text}")
+    assert not unknown, "\n".join(unknown)
+    assert used == set(RAM_MAY_STAY)
 
 
 @pytest.mark.parametrize("new", [
@@ -371,3 +411,15 @@ def test_the_words_after_an_interrupted_pulse(open_flash, stopped):
     open_flash()
     text = MAYBE_IN_RESET if stopped else Words(SURVIVOR, " ", MAYBE_IN_RESET)
     assert "off and on" not in flash_ram_halt.without_restart(None, text)
+
+
+def test_tan_probe_regs_offers_no_load_into_the_ram(probe_env, monkeypatch, open_flash):
+    """After a reset it says "flash again or run a program in the RAM". Only the first is right then."""
+    test_probe_regs.RegsJlink(monkeypatch, reset_in="state")
+    run = lambda: [i.message for i in test_probe_regs._regs(probe_env)[2]]  # noqa: E731
+    assert any("with `tan flash --ram`. Both destroy" in text for text in run())
+    folder = open_flash(test_probe_command.SERIAL)
+    said = run()
+    _no_advice(said, folder)
+    assert any("flash the board again. That destroys the state that you want to see." in text for text in said)
+    assert "--ram" not in " ".join(said)

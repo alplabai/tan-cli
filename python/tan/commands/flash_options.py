@@ -63,8 +63,9 @@ OLD_DATA_UNUSED = (
 ALLOW_INCOMPLETE: Any = typer.Option(
     False,
     ALLOW_FLAG,
-    help="For `--ram`, `tan reset` and a live `tan model --device` (tan-cli#1731): go on although an earlier flash of this board did not "
-    "end well. Without it tan asks once, or stops when it cannot ask, because the board may not start again "
+    help="For `--ram`, `tan reset` and a live `tan model --device` (tan-cli#1731): go on although an "
+    "earlier flash of this board did not end well. Without it tan asks once, or stops when it cannot "
+    "ask, because the board may not start again "
     "after a restart of the chip. Run that `tan flash` again first. It changes nothing while a J-Link may "
     "still write the flash. Use it for one run and not in a fixed script.",
 )

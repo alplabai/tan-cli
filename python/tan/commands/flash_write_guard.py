@@ -656,7 +656,7 @@ def _explain_nothing(
         verdict.facts["written"] = "unknown"  # only J-Link says that it stopped before that
         told_to_end = (entry_id, messages.STOP_SIGNAL) in ctx.stopped_by
         ctx.stopped_by.append((entry_id, messages.STOP_INCOMPLETE))  # no later boot step
-        return messages.old_data_changed(log, "oldDataRetry" in block, told_to_end, what) + (
+        return messages.old_data_changed(log, "oldDataRetry" in block, told_to_end, what, _earlier_open(block)) + (
             flash_watchdog.may_be_off(block))
     if verdict.check_error is not None:
         return messages.old_data_unchecked(verdict.check_error, log, what) + off
