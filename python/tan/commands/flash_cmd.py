@@ -223,6 +223,7 @@ from tan.core.flow_d_messages import (
     RESET_NOT_SEEN, STOP_CHECK, STOP_CHIP, boot_check_unfinished, no_reset_note, previous_program_runs,
     write_differs, wrong_chip,
 )
+from tan.core.old_data_question import drop_repaired
 from tan.core import flow_d_confirm, flow_d_power_advice as power_advice, flow_d_running as running
 from tan.core.flow_d_uptime import (
     load_elf,
@@ -4896,6 +4897,7 @@ def _run(
     exit_code = ExitCode.RUNTIME_FAILURE if failed > 0 else ExitCode.SUCCESS
     if co_rows:
         entries = [row for i, e in enumerate(entries) for row in [e, *co_rows.get(i, ())]]
+    drop_repaired(entries, text_lines, issues)
     power_advice.check(entries, text_lines, issues, ctx.stopped_by)
     if (connection := ctx.sessions.connection()) is not None:
         run_data["connection"] = connection

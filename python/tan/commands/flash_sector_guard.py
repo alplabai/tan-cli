@@ -63,6 +63,7 @@ from tan.core.flow_d_order import new_places_first
 from tan.core.flow_d_report import SECTOR_BYTES, hex_addr
 from tan.core.flow_d_sectors import compare_script, debug_access_answered, whole_sector_script
 from tan.core.jlink_crash import status_text
+from tan.core.old_data_question import open_warnings
 from tan.core.ram_run import E8_SILICON
 from tan.core.sector_pad import (
     Difference, Region, SectorImage, build_sector_image, compare_sectors, edge_sectors,
@@ -767,11 +768,12 @@ def notes(entry: Any, before: list[Issue]) -> list[Issue]:
             "flash.jlink-ignores-failed-halt", "warning", messages.ignores_failed_halt(version)))
     lost = [
         r for r in (jlink.get("openBackups") or {}).get("records", ())
-        if not r["onlyErased"] and not r["writeGood"]]
+        if not r["onlyErased"] and not r["writeGood"] and not r["programNotWritten"]]  # `open_warnings`
     if lost and entry.issue_code != MISSING:  # that refusal names them
         out.append(Issue(
             "flash.backup-open", "warning", f"{entry.id}: " + messages.backup_open(
                 [(r["path"], r["created"]) for r in reversed(lost)])))
+    out += [Issue("flash.backup-open", "warning", f"{entry.id}: {text}") for text in open_warnings(jlink)]
     out += [
         Issue("flash.backup-closed", "warning", f"{entry.id}: {text}")
         for text in old_records.closed_warnings(jlink)]

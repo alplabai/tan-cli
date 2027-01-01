@@ -68,8 +68,10 @@ def writes_to_another(
             and jlink_detached.session_runs(record.session) is jlink_detached.Runs.YES)
 
 
-def _has_data(record: backup.Record) -> bool:
-    return any(s.old.count(0xFF) != len(s.old) for s in record.sectors)
+def _has_data(record: backup.Record, still_open: bool = False) -> bool:
+    """`still_open`: only in the sectors that no later flash has written."""
+    return any(s.old.count(0xFF) != len(s.old) for s in record.sectors
+               if not still_open or s.state == backup.OPEN)
 
 
 def _oldest_with_data(records: list[backup.Record]) -> backup.Record | None:
@@ -161,6 +163,8 @@ class OldRecords:
         self.read: Mapping[int, bytes] = {}
         #: The same sectors with the lost data in them, when this run puts it back.
         self.put_back: Mapping[int, bytes] = {}
+        #: After a good write: the addresses of the programs of an older record that it did not write again.
+        self.not_written: dict[Path, list[str]] = {}
 
     # ── before J-Link starts ────────────────────────────────────────────────
 
@@ -361,12 +365,14 @@ class OldRecords:
     def close(self, regions: Sequence[Region], after: Mapping[int, bytes]) -> None:
         """After a good write of `regions`. `after`: the written sectors, as a new J-Link session
         read them, or nothing. A record is `KEPT`, and never deleted, when its data was not seen on
-        the board before or after the write."""
+        the board before or after the write. It stays open while one of its programs may be incomplete
+        (`rerun.not_written`): a restart is as dangerous as before, and `tan reset` must ask (tan-cli#1731)."""
         touched = rerun.sectors_of(regions)
         for record in filter(self._superseded, self._usable()):
             states, said = {}, self.said.get(record.path)
             why = questions.SUPERSEDED if said or record.write_good or not _has_data(record) else (
                 questions.NOT_SEEN)
+            left = [] if record.write_good else rerun.not_written(record, regions)
             for base in (s.address for s in record.sectors if s.address in touched):
                 boards = [b[base] for b in (self.read, after) if base in b]
                 seen = any(rerun.is_there(record, base, b) for b in boards)
@@ -376,48 +382,50 @@ class OldRecords:
                     why = questions.CHANGED_LATER
             if why == questions.NOT_SEEN and all(
                     state == backup.DONE or base in self.put_back and rerun.is_there(
-                        record, base, self.put_back[base]) for base, state in states.items()):
+                        record, base, self.put_back[base]) for base, state in states.items()) and not any(
+                    s.state == backup.KEPT for s in record.sectors):
                 why = questions.SUPERSEDED  # this run has just written the same data
+            if not (left or record.write_good):  # behind a shorter new program there is nothing to save
+                states.update((s.address, backup.DONE) for s in record.sectors if s.address not in touched
+                              and s.state == backup.OPEN and rerun.nothing_beside(record, s.address))
             if said == KEEP:
                 why = questions.ANSWERED
-            if states or not record.sectors:  # without sectors: that write only may be incomplete
-                self._close(record, states, why, regions)
+            if left:
+                self.not_written[record.path] = [hex_addr(i.address) for i in left]
+            # Without an open sector: only its programs may be incomplete.
+            if states or not any(s.state == backup.OPEN for s in record.sectors):
+                self._close(record, states, why, bool(left))
         self.show()
 
     def _close(
-        self, record: backup.Record, states: Mapping[int, str], why: str,
-        regions: Sequence[Region],
+        self, record: backup.Record, states: Mapping[int, str], why: str, incomplete: bool,
     ) -> None:
-        """Close these sectors. A record without an open sector is closed, and `jlink.closedBackups`
-        says so."""
+        """Close these sectors. A record without an open sector is closed, and `jlink.closedBackups` says so.
+        Not while one of its programs may be `incomplete`."""
         try:
-            after = backup.settle_sectors(record, states)
+            after = backup.settle_sectors(record, states, incomplete)
         except backup.StoreError as err:  # for example, the user moved the folder away
             self.block.setdefault("backup", {})["error"] = str(err)
             return
         self.open = [after if r.path == record.path else r for r in self.open]
         if after.state == backup.OPEN:
             return
-        # A failed write can have left these incomplete, and this one did not write them.
-        left = [] if record.write_good else [
-            hex_addr(i.address) for i in record.images
-            if not any(r.address < i.end and i.address < r.end for r in regions)]
         self.block.setdefault("closedBackups", []).append({
             **_saved([record])[0].row(), "state": after.state,
-            "reason": questions.ON_BOARD if after.state == backup.DONE else why,
-            "programNotWritten": left})
+            "reason": questions.ON_BOARD if after.state == backup.DONE else why})
 
     def show(self) -> None:
         """`jlink.openBackups`. A record of another chip is of another board."""
         left = [r for r in self._usable() if r.state == backup.OPEN]
-        first = _oldest_with_data([r for r in left if not r.write_good])
+        first = next((r for r in left if not r.write_good and _has_data(r, True)), None)
         self.block.pop("openBackups", None)
         if left:
             self.block["openBackups"] = {
                 "count": len(left), "oldestWithData": str(first.path) if first else None,
                 "records": [
-                    {**_saved([r])[0].row(), "onlyErased": not _has_data(r),
-                     "writeGood": r.write_good}
+                    {**_saved([r])[0].row(), "onlyErased": not _has_data(r, True),
+                     "writeGood": r.write_good, "entry": r.entry,
+                     "programNotWritten": self.not_written.get(r.path, [])}
                     for r in left]}
 
 
@@ -438,6 +446,4 @@ def closed_warnings(jlink: Mapping[str, Any]) -> list[str]:
     """What the user must look at after tan has closed a folder."""
     return [text for r in jlink.get("closedBackups", ()) for text in (
         *([questions.changed_later(r["path"])] if r["reason"] == questions.CHANGED_LATER else []),
-        *([questions.not_seen(r["path"])] if r["reason"] == questions.NOT_SEEN else []),
-        *([questions.program_not_written(r["created"], r["programNotWritten"])]
-          if r["programNotWritten"] else []))]
+        *([questions.not_seen(r["path"])] if r["reason"] == questions.NOT_SEEN else []))]

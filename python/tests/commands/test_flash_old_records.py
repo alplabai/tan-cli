@@ -98,7 +98,7 @@ def test_lost_data_comes_back_in_the_same_write(tmp_path, monkeypatch):
         "thisProbe": {"probeSerial": C_SERIAL, "usbPath": record.usb_path},
         "restored": True, "checked": True}
     assert _jlink(out)["closedBackups"] == [
-        {**row, "state": "done", "reason": "on-board", "programNotWritten": []}]
+        {**row, "state": "done", "reason": "on-board"}]
     (said,) = [line for line in out[3] if "old data back" in line]
     assert f"tan put {lost} bytes of old data back from {record.path}" in said
     assert "a new J-Link session read them there" in said

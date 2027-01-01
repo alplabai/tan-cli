@@ -633,9 +633,17 @@ probe, and the probe of this run when it is not the same:
   `flash.backup-closed` then names the folder one time. The same warning comes when a program has
   changed the data since the interrupted flash. `jlink.closedBackups` names each closed folder
   and the reason. An interrupted flash without a probe serial number is closed only by your answer.
-  `flash.backup-closed` also warns when that earlier flash did not end properly and this one did not write
-  its program again, because that program may be incomplete. When tan cannot change a folder, it says
+  When tan cannot change a folder, it says
   so in one line (`jlink.backup.error`), and the write is still good.
+- **When a folder stays open after a good flash:** that earlier flash did not end properly, and this one did not
+  write its program again, so that program may be incomplete. `flash.backup-open` names the program and its
+  address at each flash, and `programNotWritten` in `jlink.openBackups` has the address. Run that flash again. If you
+  do not need that program any more, move the folder to another place. tan does not ask again about old data in the
+  sectors that the good flash has written. A program counts as written again when all its bytes were written, or
+  when a program was written to the same start address: a new build can be shorter. For a boot list, its end counts.
+  After `--raw`, only all its bytes count. One flash must write all the programs of the earlier one: after an
+  interrupted flash of two cores, flash both together. If old data was behind a longer earlier program and the
+  shorter one does not reach it, the folder stays open too, because tan did not look there.
 - **`tan flash --raw`** takes whole sectors, so it saves no data and never asks about lost data. After
   a failed `--raw` write its folder stays `open` until the next good write with the same probe.
 - **`jlink.oldData`** has the question (`jlink` or `data`), its ID, the options (`answers`), the answer,
@@ -1190,9 +1198,10 @@ these commands ask once while the record of such a flash is open:
   names ([After a failed write](#after-a-failed-write)).
 * After a yes, the command does what it did before this question existed. The record stays open.
 * **When the question comes again after a good repeat:** a good flash closes the record only when it has the same
-  probe at the same USB port and the same chip ID, because two probes can have the same serial number. If you have
-  already repeated that flash without an error, or it was another board, move the folder that the question names to
-  another place. tan does not delete it or close it by itself, and does not say that a later flash repaired the board.
+  probe at the same USB port and the same chip ID, because two probes can have the same serial number. It must also
+  have written the programs of that flash again: a good flash of another program does not repair the first one. If you
+  have already repeated that flash without an error, do not need that program any more, or it was another board,
+  move the folder that the question names to another place. tan does not delete it or close it by itself, and does not say that a later flash repaired the board.
 * When a J-Link of the earlier flash may still write, the command stops with `flash.jlink-still-running`
   as before. This comes first, and `--allow-incomplete-flash` does not change it.
 * tan compares the serial number of the probe. A record with another serial number is of another

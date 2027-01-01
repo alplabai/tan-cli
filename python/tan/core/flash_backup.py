@@ -310,16 +310,17 @@ def set_changed(record: Record, changed: Sequence[tuple[int, bytes]]) -> Record:
     return _change(record, changed=tuple(changed))
 
 
-def settle_sectors(record: Record, states: Mapping[int, str]) -> Record:
+def settle_sectors(record: Record, states: Mapping[int, str], incomplete: bool = False) -> Record:
     """Set the state of single sectors (by address), and close the record when no sector is `open`
-    any more. Not while the mark "J-Link may still run" is set."""
+    any more. Not while the mark "J-Link may still run" is set, and not when a program that `record` wrote may
+    still be `incomplete`."""
     current = _load(record)
     sectors = tuple(
         replace(s, state=states[s.address]) if s.state == OPEN and s.address in states else s
         for s in current.sectors)
     left = {s.state for s in sectors}
     state = current.state
-    if state == OPEN and OPEN not in left and not current.jlink_may_run:
+    if state == OPEN and OPEN not in left and not current.jlink_may_run and not incomplete:
         state = KEPT if KEPT in left else DONE
     if (sectors, state) == (current.sectors, current.state):
         return current

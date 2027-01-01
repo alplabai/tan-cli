@@ -16,7 +16,7 @@ import typer
 from tan.commands import flash_cmd, flash_options, jlink_running
 from tan.commands.flash_options import OldDataAnswer, old_data_answer
 from tan.core import flash_backup as backup
-from tan.core.old_data_question import Saved, about_data, about_jlink
+from tan.core.old_data_question import Saved, about_data, about_jlink, program_not_written
 from tan.core.sector_pad import Region
 from tests.commands.fake_board import SECTOR, Board
 from tests.commands.test_flash_old_records import (
@@ -394,7 +394,7 @@ def test_a_folder_whose_data_a_new_image_covers_is_never_deleted(tmp_path, monke
 
 @pytest.mark.parametrize("raw_at, size, warns", [
     (APP_AT, SECTOR, False), (0x80100000, SECTOR, True), (ATOC_SECTOR, 0x100, True)])
-def test_a_program_that_was_not_written_again_is_a_warning(
+def test_a_program_that_was_not_written_again_keeps_the_record_open(
         tmp_path, monkeypatch, raw_at, size, warns):
     """The last case: this flash wrote its sector, but not its image."""
     assert _rerun(tmp_path, monkeypatch, Board())[1][0] == 0
@@ -404,12 +404,13 @@ def test_a_program_that_was_not_written_again_is_a_warning(
         {ATOC_SECTOR: Board().read(ATOC_SECTOR, SECTOR)} if size < SECTOR else {},
         probe_serial=first.probe_serial, usb_path=first.usb_path), False)
     _fake, out = _rerun(tmp_path, monkeypatch, Board())
-    assert out[0] == 0 and _codes(out) == ["flash.backup-closed"] * warns
-    assert _records()[1].path == record.path and _records()[1].state != "open"
+    assert out[0] == 0 and _codes(out) == ["flash.backup-open"] * warns
+    assert _records()[1].path == record.path and (_records()[1].state == "open") is warns
     if warns:
-        said = _issue(out, "flash.backup-closed").message
-        assert f"did not write its program at 0x{raw_at:08X} again" in said
-        assert "may be incomplete" in said
+        assert _issue(out, "flash.backup-open").message == "m55_hp: " + program_not_written(
+            "m55_hp", record.created, [f"0x{raw_at:08X}"], str(record.path), False)
+        (row,) = _jlink(out)["openBackups"]["records"]
+        assert row["programNotWritten"] == [f"0x{raw_at:08X}"] and "closedBackups" not in _jlink(out)
 
 
 def test_a_sleeping_program_that_erases_its_storage_never_stops_the_next_flash(
@@ -428,10 +429,10 @@ def test_a_folder_that_cannot_be_closed_is_a_line_of_text(tmp_path, monkeypatch)
     board, _data = _interrupted(tmp_path, monkeypatch, erase=())
     real = backup.settle_sectors
 
-    def fails(record, states):
+    def fails(record, states, *more):
         if states:
             raise backup.StoreError("cannot update the flash backup: no space")
-        return real(record, states)
+        return real(record, states, *more)
 
     monkeypatch.setattr(backup, "settle_sectors", fails)
     _fake, out = _rerun(tmp_path, monkeypatch, board)

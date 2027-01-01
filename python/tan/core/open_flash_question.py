@@ -45,7 +45,7 @@ def about_record(command: str, entry: str, saved: Saved, same: bool, usb_path: s
         f"An earlier `tan flash` of {entry} did not end well ({time_text(saved.created)}, {saved.path}), so "
         f"the board may hold an incomplete program{_RISK[command]}{other} Keep the board switched on, "
         "and run that `tan flash` again first: that usually repairs it. If you have already repeated it without "
-        f"an error, or that was another board, move {saved.path} to another place.")
+        f"an error, do not need that program any more, or that was another board, move {saved.path} to another place.")
 
 
 def about_unread(command: str, why: str) -> str:

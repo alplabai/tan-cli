@@ -49,7 +49,7 @@ def _is_normal(said, old, port):
         f" That flash used J-Link {C_SERIAL} at USB port 3-4.3, and this run uses USB port {port}.")
     return said.endswith(
         f"{ports} Keep the board switched on, and run that `tan flash` again first: that usually repairs it. If you "
-        f"have already repeated it without an error, or that was another board, move {old.path} to another place."
+        f"have already repeated it without an error, do not need that program any more, or that was another board, move {old.path} to another place."
     ) and "good" not in said and "later" not in said and ("That flash used" in said) is bool(ports)
 
 

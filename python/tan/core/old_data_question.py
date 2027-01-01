@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
@@ -195,11 +195,34 @@ def not_seen(folder: str) -> str:
         f"{folder}.")
 
 
-def program_not_written(created: str, addresses: Sequence[str]) -> str:
+def program_not_written(entry: str, created: str, addresses: Sequence[str], folder: str, has_data: bool) -> str:
+    data = (" Data beside it may also be erased on the board: that flash then asks whether to put it back."
+            if has_data else "")
     return (
-        f"The flash of {time_text(created)} did not end properly, and this flash did not write "
-        f"its program at {', '.join(addresses)} again. That program may be incomplete, so flash it "
-        "again too.")
+        f"The flash of {entry} at {time_text(created)} did not end properly, and this flash did not write its "
+        f"program at {', '.join(addresses)} again. That program may be incomplete, so run that flash again too.{data} "
+        f"If you do not need that program any more, move {folder} to another place.")
+
+
+def open_warnings(jlink: Mapping[str, Any]) -> list[str]:
+    """After a good write: the older flashes that it did not repair."""
+    return [
+        program_not_written(
+            r["entry"], r["created"], r["programNotWritten"], r["path"], not r["onlyErased"])
+        for r in (jlink.get("openBackups") or {}).get("records", ()) if r["programNotWritten"]]
+
+
+def drop_repaired(entries: Sequence[Mapping[str, Any]], lines: list[str], issues: list[Any]) -> None:
+    """At the end of the run: take out what `open_warnings` said at one entry when a later one has closed that
+    folder. So a good repeat of an interrupted flash with two entries has no warning."""
+    for at, entry in enumerate(entries):
+        closed = {r["path"] for later in entries[at + 1:]
+                  for r in (later.get("jlink") or {}).get("closedBackups", ())}
+        block = (entry.get("jlink") or {}).get("openBackups") or {}
+        gone = {f"{entry['id']}: {text}" for r in block.get("records", ()) if r["path"] in closed
+                for text in open_warnings({"openBackups": {"records": [r]}})}
+        issues[:] = [i for i in issues if i.message not in gone]
+        lines[:] = [line for line in lines if line not in gone]
 
 
 def not_updated(error: str) -> str:
