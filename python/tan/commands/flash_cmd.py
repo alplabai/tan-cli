@@ -5163,6 +5163,7 @@ def flash(
     no_reset: bool = options.NO_RESET,
     readback: bool = options.READBACK,
     old_data: list[str] = options.OLD_DATA,
+    allow_incomplete_flash: bool = options.ALLOW_INCOMPLETE,
     non_interactive: bool = options.NON_INTERACTIVE,
     ci: bool = options.CI,
     no_device_config: bool = typer.Option(
@@ -5264,7 +5265,7 @@ def flash(
         raise typer.BadParameter(NO_RESET_UNUSED)
     if ram is True and (readback is True):
         raise typer.BadParameter("--ram never writes, so there is nothing to --readback")
-    answer = options.old_data_answer(old_data, non_interactive, ci, json_mode, ram)
+    answer = options.old_data_answer(old_data, non_interactive, ci, json_mode, ram, allow_incomplete_flash)
 
     # Resolved OUTSIDE the guard: `project_obj` is reported on every path
     # including the internal-failure one, and `_resolve_project` is pure string

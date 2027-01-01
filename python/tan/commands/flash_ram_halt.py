@@ -33,6 +33,7 @@ from tan.core import core_proof, dhcsr
 from tan.core import jlink_session as js
 from tan.core.flow_d_sectors import halt_failed
 from tan.core.jlink_read_script import Only
+from tan.core.open_flash_question import ALLOW_FLAG
 from tan.core.ram_load_check import PREVIOUS_HALTED, RESET_RESTORES, reset_fallbacks, reset_words
 from tan.core.ram_run import CODE_CORE_MISMATCH, CODE_FAILED
 
@@ -44,6 +45,7 @@ STILL_HALTED = " The program on {} may still be halted, and `tan reset` starts i
 #: `test_no_restart_advice` finds a text of tan that is missing here. To unplug the probe is here as a
 #: caution, as in `tan flash` (`flow_d_messages._MAY_BE_INCOMPLETE`): nobody has measured that it does harm.
 _RESTARTS = (
+    ("so run `tan reset` again", f"so run `tan reset {ALLOW_FLAG}` again"),  # it is held in reset
     (RESET_RESTORES, ""), (", and `tan reset` starts it again", ""),
     (" Switch that board off and on to start it again.", ""),
     ("Run `tan reset`, then run", "Run"), ("Run `tan reset`, then try again", "Try again"),

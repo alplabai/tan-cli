@@ -130,12 +130,16 @@ def earlier_open(serial: str | None, usb_path: str | None) -> str:
     with contextlib.suppress(backup.StoreError, OSError):
         records, _damaged = backup.read_store(backup.default_store(os.environ))
         ours = probe_key(serial, usb_path)
-        for record in reversed(records):
-            if (record.state == backup.OPEN and not record.write_good
-                    and can_be(record, ours)):
-                same = bool(ours[0]) and _key(record)[0] == ours[0]
-                return messages.earlier_open(str(record.path), same)
+        if (record := newest_open(records, ours)) is not None:
+            same = bool(ours[0]) and _key(record)[0] == ours[0]
+            return messages.earlier_open(str(record.path), same)
     return ""
+
+
+def newest_open(records: Sequence[backup.Record], ours: tuple[str, str]) -> backup.Record | None:
+    """The newest flash that did not end well and can be of the board on the probe `ours`."""
+    return next((r for r in reversed(records) if r.state == backup.OPEN and not r.write_good
+                 and can_be(r, ours)), None)
 
 
 def may_be_open(serial: str | None, usb_path: str | None) -> str:

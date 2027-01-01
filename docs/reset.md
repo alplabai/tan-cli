@@ -4,7 +4,7 @@
 ```sh
 tan reset [--pulse-ms 100] [--probe-usb-path 3-4.2 | --probe-serial SN] [--jlink PATH] \
           [--confirm-console PORT --expect REGEX [--confirm-baud 115200] [--confirm-timeout 30] [--confirm-window 3]] \
-          [--format json]
+          [--allow-incomplete-flash] [--non-interactive] [--format json]
 JLINK_RUN_PLACE=aen-evk-02 tan reset --probe-usb-path 3-4.2
 ```
 
@@ -54,9 +54,16 @@ written, erased or flashed. A test holds the generated script to that verb list.
   `ShowEmuList` check before it only reads and is tried up to 3 times (`probe.jlink-retried`). When it
   lists no probe, no pulse is sent. After 180 s and the length of the pulse tan stops J-Link with
   every program it started (tan-cli#1693).
+* While an earlier `tan flash` of this board may be incomplete, tan asks once before it starts J-Link,
+  because the board may not start again after a reset. Keep the board switched on and repeat that
+  `tan flash` first. Only `yes` sends the pulse. A run that cannot ask (no terminal, `--non-interactive`,
+  `--ci`, `--format json`) stops with `flash.earlier-flash-open` and exit 1, unless you add
+  `--allow-incomplete-flash`. `data.earlierFlash` has the question and the answer. See
+  [Restarting a board with an incomplete flash](setools.md#restarting-a-board-with-an-incomplete-flash-tan-cli1731).
 * When the pulse session is interrupted or reaches its time limit, **the board may still be held in
   reset**. tan says so: run `tan reset` again, which ends with the release, or switch the board off
-  and on.
+  and on. While an earlier flash may be incomplete, tan does not say to switch the board off, and the
+  second `tan reset` needs `yes` or `--allow-incomplete-flash`, too.
 * A pulse whose output has no `S/N:` line succeeds with the info `reset.probe-not-confirmed`.
 * A board without power (target voltage below 1.0 V) is `reset.failed`, although J-Link succeeds.
 * When the session names another probe than the checked one (its `S/N:` line), the result is

@@ -18,6 +18,7 @@ import typer
 
 from tan.core.consent import can_prompt
 from tan.core.flash_plan import SLICE, FlashTarget, helper_flash_gate
+from tan.core.open_flash_question import ALLOW_FLAG
 from tan.core.old_data_question import ANSWERS, WAIT_S, Question
 
 
@@ -59,6 +60,14 @@ OLD_DATA: Any = typer.Option(
 OLD_DATA_UNUSED = (
     "--old-data only applies to a Flow D (alif_mram_jlink) or --raw write, but no entry of this run "
     "uses one. Drop --old-data.")
+ALLOW_INCOMPLETE: Any = typer.Option(
+    False,
+    ALLOW_FLAG,
+    help="For `--ram` and `tan reset` (tan-cli#1731): go on although an earlier flash of this board did not "
+    "end well. Without it tan asks once, or stops when it cannot ask, because the board may not start again "
+    "after a restart of the chip. Run that `tan flash` again first. It changes nothing while a J-Link may "
+    "still write the flash. Use it for one run and not in a fixed script.",
+)
 NON_INTERACTIVE: Any = typer.Option(
     False, "--non-interactive", help="Never ask; stop when an answer is needed.")
 CI: Any = typer.Option(False, "--ci", help="CI mode: implies --non-interactive.")
@@ -95,7 +104,8 @@ class OldDataAnswer:
     """`options`: the texts of `--old-data`. `typed`: what the user typed, by the ID of the question.
     Each answer counts only for the question with its ID. `open`: the entries of the run that are not
     flashed, in their order. `wrote`: the run has written an entry. `terminal`: a person can answer
-    here, also when `--old-data` was given: that says nothing about the programs of the board."""
+    here, also when `--old-data` was given: that says nothing about the programs of the board.
+    `incomplete`: `--allow-incomplete-flash`; `None` where no such question is asked (`open_flash`)."""
 
     options: tuple[str, ...] = ()
     may_ask: bool = False
@@ -104,6 +114,7 @@ class OldDataAnswer:
     open: list[FlashTarget] = field(default_factory=list)
     wrote: bool = False
     terminal: bool = False
+    incomplete: bool | None = None
 
     def of_run(self, targets: Sequence[FlashTarget]) -> OldDataAnswer:
         self.open = list(targets)
@@ -163,12 +174,14 @@ class OldDataAnswer:
 
 
 def old_data_answer(
-    old_data: Any, non_interactive: Any, ci: Any, json_mode: bool, ram: Any,
+    old_data: Any, non_interactive: Any, ci: Any, json_mode: bool, ram: Any, incomplete: Any = False,
 ) -> OldDataAnswer:
     """A direct call of `flash` leaves an option that was not given as typer's own object."""
     given = tuple(dict.fromkeys(old_data)) if isinstance(old_data, list) else ()
     if given and ram is True:
         raise typer.BadParameter("--ram never writes MRAM, so --old-data means nothing with it")
+    if incomplete is True and ram is not True:
+        raise typer.BadParameter(f"{ALLOW_FLAG} only means something with --ram")
     if not all(re.fullmatch(rf"({'|'.join(ANSWERS)})(:[0-9a-f]{{8}})?", one) for one in given):
         raise typer.BadParameter(
             f"--old-data takes {', '.join(ANSWERS[:-1])} or {ANSWERS[-1]}, and the ID that the "
@@ -176,4 +189,5 @@ def old_data_answer(
     if len({one.partition(":")[2] for one in given}) != len(given):
         raise typer.BadParameter("--old-data has two answers for the same question")
     person = can_prompt(non_interactive=non_interactive is True, ci=ci is True, json_mode=json_mode)
-    return OldDataAnswer(given, not given and person, terminal=person)
+    return OldDataAnswer(given, not given and person, terminal=person,
+                         incomplete=incomplete is True if ram is True else None)

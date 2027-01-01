@@ -692,6 +692,8 @@ def refusal_issue(code: str | None, message: str) -> Issue | None:
         return Issue("flash.backup-damaged", "error", message)
     if code == STILL_RUNNING:
         return Issue("flash.jlink-still-running", "error", message)
+    if code == "flash.earlier-flash-open":  # `--ram` (`open_flash`)
+        return Issue("flash.earlier-flash-open", "error", message)
     if code == MISSING:
         return Issue("flash.old-data-missing", "error", message)
     if code == UNREAD:

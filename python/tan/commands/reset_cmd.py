@@ -27,14 +27,16 @@ from typing import Any, Callable
 import typer
 
 from tan.commands import flash_cmd as fc
+from tan.commands import flash_options as options
 from tan.commands import flash_raw
 from tan.commands import jlink_runner as jr
-from tan.commands import other_core_notes
+from tan.commands import open_flash, other_core_notes
 from tan.commands import reset_confirm as rc_mod
 from tan.commands.flash_ram_halt import without_restart
 from tan.commands.jlink_notes import probe_names
 from tan.commands.monitor_cmd import MonitorError
 from tan.core import jlink_session as js
+from tan.core import open_flash_question
 from tan.core import reset_plan as rp
 from tan.core import trusted_path
 from tan.core.flash_plan import FlashPlanError
@@ -84,16 +86,34 @@ def _select(data, choice):
     return guard, flash_args.get("jlink_serial")
 
 
-def _pulse(data, found, guard, script: str, fast: bool) -> js.SessionResult:
-    """The one pulse session. `fast` (a masking wrapper is in use, named by
+def _runner(found, guard, fast: bool, asks: open_flash.OpenFlash | None) -> jr.JlinkRunner:
+    """`asks`: the question while an earlier flash of the board may be incomplete (tan-cli#1731)."""
+    return jr.JlinkRunner(found, "tan reset", jr.transcript_file("reset"), guard,
+                          script_prefix=_SCRIPT_PREFIX, list_probes=not fast, asks=asks)
+
+
+def _not_allowed(data, runner: jr.JlinkRunner, names, fast, usb_path, held) -> _Result | None:
+    """The question, when there is one, before the console is opened and before any J-Link. `held`: why
+    the reserved place is not ours, or `None`; the user can take two minutes for the answer."""
+    asks = runner.asks
+    if asks is None or not asks.is_open(names):
+        return None
+    if (res := runner.ask_first("pulse", js.Kind.RESET)) is not None:
+        data["connection"] = runner.connection()
+        return _with_notes(_fail(data, _on(runner.guard, _verdict(data, res, runner.guard, fast, usb_path))), res)
+    if asks.typed and (refusal := held()) is not None:
+        return _fail(data, refusal)
+    return None
+
+
+def _pulse(data, runner: jr.JlinkRunner, script: str) -> js.SessionResult:
+    """The one pulse session. `fast` of `_runner` (a masking wrapper is in use, named by
     JLINK_RUN_PLACE, and --probe-usb-path was given): no ShowEmuList pass before
     the pulse -- the wrapper itself refuses a TAN_PROBE_USB_PATH that is not its
     place's port (exit 96) before opening any probe, and the pulse is judged
     afterwards by the TAN_PROBE_ISOLATED_USB_PATH handshake and the `S/N:` line.
     Otherwise the runner's probe check runs first. No -if, no -autoconnect, no
     -device: Commander opens the probe lazily on `r0`."""
-    runner = jr.JlinkRunner(found, "tan reset", jr.transcript_file("reset"), guard,
-                            script_prefix=_SCRIPT_PREFIX, list_probes=not fast)
     limit_s = js.time_limit_s(js.Kind.RESET) + data["pulseMs"] / 1000
     res = runner.run(jr.Job(js.Kind.RESET, "pulse", script, ("-ExitOnError", "1"),
                             check=_pulse_problem, timeout_s=limit_s))
@@ -141,6 +161,8 @@ def _verdict(data, res: js.SessionResult, guard, fast, usb_path) -> Issue | None
         text = res.message() or res.problem or ""
         if jr.refusal(guard) == jr.STILL_RUNNING:
             return Issue("flash.jlink-still-running", "error", text)
+        if jr.refusal(guard) == jr.EARLIER_OPEN:
+            return Issue("flash.earlier-flash-open", "error", text)
         return Issue(f"flash.probe-{jr.refusal(guard)}", "error", text)
     if res.outcome is js.Outcome.PROBE_CHANGED:
         return Issue("flash.probe-verify-failed", "error", res.message() or "")
@@ -207,7 +229,9 @@ def _run(
     project_dir: str,
     enumerate_probes: Callable[[], Any] | None = None,
     confirm: "rc_mod.ConfirmSpec | None" = None,
+    given: options.OldDataAnswer | None = None,
 ) -> _Result:
+    """`given`: how the question about an earlier flash can be answered; `None`: it is not asked."""
     data: dict[str, Any] = {
         "schemaVersion": _SCHEMA_VERSION, "pulseMs": pulse_ms,
         "place": os.environ.get(PLACE_ENV) or None, "writes": False,
@@ -270,12 +294,8 @@ def _run(
         # exactly what `tan flash --raw` demands: this session's lease nonce, labgrid showing
         # us as the holder of this acquisition, and --probe-usb-path equal to the place's swd
         # port. Refused before any spawn.
-        refusal, _verified = check(place, exe, probe_usb_path)
-        if refusal is not None:
-            return _fail(data, Issue(
-                "reset.reservation-required", "error",
-                f"refusing to pulse nRESET without a provably held bench reservation: {refusal} "
-                "Nothing was spawned."))
+        if (refusal := _not_held(check, place, exe, probe_usb_path)) is not None:
+            return _fail(data, refusal)
     # Single-spawn mode only when the J-Link program IS the configured wrapper: a real SEGGER
     # JLinkExe given JLINK_RUN_PLACE would skip ShowEmuList and pulse whichever probe
     # enumerates first.
@@ -290,7 +310,28 @@ def _run(
         return _fail(data, Issue("reset.failed", "error", str(err)))
     data["script"] = js.full_script(script).splitlines()
     data["singleSpawn"] = fast
-    ser = None
+    asks = given and open_flash.OpenFlash(open_flash_question.RESET, given, data)
+    runner = _runner(found, guard, fast, asks)
+    try:
+        held = functools.partial(_not_held, check, place, exe, probe_usb_path)
+        stop = _not_allowed(data, runner, probe_names(guard), fast, probe_usb_path, held)
+        return stop or _send(data, runner, script, confirm, fast, probe_usb_path)
+    finally:
+        runner.close()
+
+
+def _not_held(check, place, exe, usb_path) -> Issue | None:
+    """Why the reserved `place` is not ours, or `None`, also without one."""
+    refusal = check(place, exe, usb_path)[0] if place else None
+    return refusal and Issue(
+        "reset.reservation-required", "error",
+        f"refusing to pulse nRESET without a provably held bench reservation: {refusal} "
+        "Nothing was spawned.")
+
+
+def _send(data, runner: jr.JlinkRunner, script, confirm, fast, usb_path) -> _Result:
+    """The pulse, with the console around it when `confirm` names one."""
+    guard, pulse_ms, ser = runner.guard, data["pulseMs"], None
     started = time.monotonic()
     if confirm is not None:
         try:
@@ -300,7 +341,7 @@ def _run(
     drain = rc_mod.Drain(ser) if ser is not None else None
     try:
         spawn_started = time.monotonic()
-        res = _pulse(data, found, guard, script, fast)
+        res = _pulse(data, runner, script)
         exit_ts = res.ended_at or time.monotonic()  # J-Link's own exit
         stuck, initial = None, []
         if drain is not None:
@@ -313,7 +354,7 @@ def _run(
             "jlinkSpawnSeconds": round(time.monotonic() - spawn_started, 3),
             "note": "jlinkSpawnSeconds includes any wrapper preamble before the pulse itself",
         }
-        problem = _on(guard, _verdict(data, res, guard, fast, probe_usb_path))
+        problem = _on(guard, _verdict(data, res, guard, fast, usb_path))
         done = _fail(data, problem) if problem is not None else _pulsed(guard, _finish_pulse(
             data, ser, confirm, pulse_ms, b"".join(initial), exit_ts, stuck))
         return _with_notes(done, res)
@@ -364,6 +405,9 @@ def reset(
         help=f"The J-Link Commander binary (otherwise {JLINK_ENV}, PATH, then a SEGGER install root; "
         "never the project .venv). With JLINK_RUN_PLACE set, TAN_JLINK_WRAPPER (the absolute path of "
         "the board-farm shim) is used instead and any other program is refused (reset.wrapper-required)."),
+    allow_incomplete_flash: bool = options.ALLOW_INCOMPLETE,
+    non_interactive: bool = options.NON_INTERACTIVE,
+    ci: bool = options.CI,
     output_format: OutputFormat = typer.Option(None, "--format", help=FORMAT_HELP),
 ) -> None:
     """ONE bare nRESET pulse through J-Link: `r0`, wait --pulse-ms, `r1`. No connect, no halt, no
@@ -407,6 +451,8 @@ def reset(
             exit_code, data, issues, lines = _run(
                 pulse_ms, probe_serial, probe_usb_path,
                 jlink if isinstance(jlink, str) else None, cwd, confirm=confirm,
+                given=options.old_data_answer(
+                    None, non_interactive, ci, json_mode, True, allow_incomplete_flash),
             )
     except Exception as err:  # noqa: BLE001 -- a tan bug is reported as one, with an envelope
         exit_code = ExitCode.INTERNAL_FAILURE

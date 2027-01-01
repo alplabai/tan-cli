@@ -1171,6 +1171,32 @@ on the runner, from `flash_args.runner` or the `flash-runner:` line in `zephyr/r
   `data.entries[].west` in the JSON output has `runner`, `refused`, `chipDataUnread` (only with that warning), and
   `session` with `folder`, `pid`, `end` and `survivesParent`.
 
+### Restarting a board with an incomplete flash (tan-cli#1731)
+
+After a flash that did not end well, the flash memory can hold an incomplete program. The board may then not
+start again after a restart. `tan reset` restarts the chip, and `tan flash --ram` can restart it when it
+connects or cleans up. So both ask once while the record of such a flash is open:
+
+* The record is on the PC, so no J-Link starts before the answer. Nothing else can use the probe through tan
+  while the question waits.
+* The question says what can happen, what to do first (repeat that `tan flash`, with the board switched on), and
+  which flash it was: its entry, time and folder. Only `yes` goes on. Anything else, or no answer in 120 seconds,
+  stops with `flash.earlier-flash-open` and exit 1.
+* A run that cannot ask (no terminal, `--non-interactive`, `--ci`, `--format json`) stops at once.
+  `--allow-incomplete-flash` says yes in advance. Use it for one run and not in a fixed script.
+* After a yes, the command does what it did before this question existed. The record stays open.
+* When a J-Link of the earlier flash may still write, the command stops with `flash.jlink-still-running`
+  as before. This comes first, and `--allow-incomplete-flash` does not change it.
+* tan compares the serial number of the probe. A record with another serial number is of another
+  board and no question. The USB port alone does not show another board, because you can move the probe. When
+  the record or the run has no serial number, tan asks, too, and says that it cannot tell whether it was this board.
+  Two probes with the same serial number look the same here.
+* A record that tan cannot read counts, unless it still shows the serial number of another probe.
+* `--dry-run` and a `--ram` run without `--confirm` do not reach the board and do not ask.
+
+Only flashes with such a record count: Flow D and `--raw`. `tan probe`, `tan doctor` and `tan model` with
+`--device` do not ask.
+
 ### Interrupted runs and Windows
 
 The scratch tree is removed when the entry ends, including on an interrupt (it is

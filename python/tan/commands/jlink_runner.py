@@ -203,6 +203,9 @@ class JlinkRunner:
     lease: Any = None
     #: why the sessions of this command must not start, from the names of the probe that tan has found
     refuses: Callable[[Any], str | None] | None = None
+    #: the question before the first J-Link, from the same names: why the user does not want to go on
+    #: (`open_flash.OpenFlash`)
+    asks: Callable[[Any], str | None] | None = None
     #: tan stopped a J-Link of this run at some time
     killed: bool = False
     #: the first answer to `exec DisableAutoUpdateFW` in this run that tan does not know
@@ -242,7 +245,7 @@ class JlinkRunner:
         if job.kind in js.NEVER_CUT and (why := jlink_process.refused_here(None)) is not None:
             self._row(job.label, job.kind, 1, Outcome.JLINK_NOT_STARTED)
             return self._refused(job, _Check(Outcome.JLINK_NOT_STARTED, problem=why), tally)
-        if (stop := self._leased(job.label)) is not None:
+        if (stop := self._leased(job.label) or self._asked()) is not None:
             return self._refused(job, stop, tally)
         self.started = _clock() if self.started is None else self.started
         self.limit_s = max(self.limit_s, js.command_limit_s(job.limit_s))
@@ -391,6 +394,23 @@ class JlinkRunner:
         self._row(f"{js.CHECK_BEFORE}{label}", Kind.IDENTIFY, 1, outcome)
         return _Check(outcome, refused.code, refused.message)
 
+    def _asked(self) -> _Check | None:
+        """`asks`, until there is a yes. With the lock of the probe, so no flash can start during the question.
+        No J-Link has started, so this has no row."""
+        said = self.asks(self._names()) if self.asks is not None and self.guard is not None else None
+        if said is None:
+            self.asks = None
+            return None
+        self.guard.tripped, self.guard.tripped_code = said, EARLIER_OPEN
+        return _Check(Outcome.FAILED, EARLIER_OPEN, said)
+
+    def ask_first(self, label: str, kind: Kind) -> js.SessionResult | None:
+        """`asks` now, for a command that has to do something between it and its first session. The refusal,
+        or `None`. It starts no J-Link."""
+        stop = self._leased(label) or self._asked()
+        return None if stop is None else self._refused(
+            Job(kind, label, ""), stop, _Tally(len(self.attempts)))
+
     def _held(self) -> _Check | None:
         """`refuses`. With the lock of the probe, so no flash can halt a core after it. The probe itself is
         fine, so this has no row of its own."""
@@ -446,7 +466,8 @@ class JlinkRunner:
         """The result when the probe check stopped the run: it describes that check."""
         return self._result(
             job, check.outcome, js.cause_of(check.outcome), tally, refused=True,
-            problem=check.problem, words=check.words, returncode=self.attempts[-1].returncode,
+            problem=check.problem, words=check.words,
+            returncode=self.attempts[-1].returncode if self.attempts else None,
             stopped=check.out.stopped, certain=check.out.certain, killed=check.out.killed,
             limit_s=check.out.limit_s)
 
@@ -630,6 +651,8 @@ def refusal(guard: Any) -> str:
 STILL_RUNNING = "still-running"
 #: The end while tan holds a core of the board (`JlinkRunner.refuses`): the code is `probe.other-core-held`.
 OTHER_CORE_HELD = "other-core-held"
+#: The end without a yes to `JlinkRunner.asks`: the code is `flash.earlier-flash-open`.
+EARLIER_OPEN = "earlier-flash-open"
 
 
 def _tell(text: str) -> None:

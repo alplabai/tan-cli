@@ -51,6 +51,7 @@ _NO = "it says that the board must stay on, or needs no restart"
 _FACT = "a fact and no advice"
 _OTHER_CORE = ("each place that says it asks for an open flash first, and `tan flash` starts no J-Link when it "
                "cannot read a record")
+_RELEASE = "only `tan reset` says it, and only the release ends that state"
 MAY_STAY = {
     ("commands/flash_cmd.py", "peripherals keep the state the previous firmware left (tan reset first for a "
                               "clean start)"): _HELP,
@@ -58,6 +59,10 @@ MAY_STAY = {
                                   "off and on"): _HELP,
     ("commands/flash_options.py", "Weaker than reading after a cold power cycle"): _HELP,
     ("commands/flash_options.py", "restart the board with `tan reset`, or switch its power off and on"): _HELP,
+    ("commands/flash_options.py", "For `--ram` and `tan reset` (tan-cli#1731)"): _HELP,
+    ("commands/flash_options.py", "may not start again after a restart of the chip"): _HELP,
+    ("commands/flash_ram_halt.py", "so run `tan reset --allow-incomplete-flash` again"): _RELEASE,
+    ("commands/flash_ram_halt.py", "so run `tan reset {}` again"): _RELEASE,
     ("commands/monitor_cmd.py", "Power-cycle the board yourself; works over rfc2217://"): _HELP,
     ("commands/monitor_session.py", "power-cycle the board and retry, or raise --break-timeout."):
         "`_then` says it only without an open flash",
@@ -89,10 +94,12 @@ MAY_STAY = {
     ("core/flow_d_report.py", "so this is NOT a fresh-session or cold-power-cycle proof"): _FACT,
     ("core/flow_d_running.py", "; otherwise switch the board's power off and on"): _POWER,
     ("core/jlink_session.py", "The board needs no power cycle."): _NO,
-    ("core/jlink_session.py", "The board may still be held in reset, so run `tan reset` again, which ends with "
-                              "the release"): "only `tan reset` says it, and only the release ends that state",
+    ("core/jlink_session.py", "The board may still be held in reset, so run `tan reset --allow-incomplete-flash` again, which "
+                              "ends with the release"):
+        _RELEASE,
     ("core/long_write_messages.py", "Do not reboot the board: wait until no `flash_erase` or `mtd_debug` runs"):
         _NO,
+    ("core/open_flash_question.py", "but it can restart the chip, and then the board may not start again"): _FACT,
     ("core/other_core_messages.py", "restart the chip in the middle"): _FACT,
     ("core/other_core_messages.py", "its program could restart the chip"): _FACT,
     ("core/other_core_messages.py", "`tan reset` restarts the board"): _OTHER_CORE,
@@ -313,7 +320,7 @@ def test_tan_reset_offers_no_switch(reset_env, monkeypatch, open_flash):
     said = run()
     assert len(jl.scripts) == 2 * sent  # it still does the same
     assert not any("off and on" in text for text in said)
-    assert any("run `tan reset` again, which ends with the release. An earlier flash" in text
+    assert any("run `tan reset --allow-incomplete-flash` again, which ends with the release. An earlier flash" in text
                and folder in text for text in said)
 
 
