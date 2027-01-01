@@ -33,8 +33,8 @@ from tan.core import old_data_question as questions
 from tan.core.flash_plan import FlashPlanError
 from tan.core.flow_d_report import hex_addr
 from tan.core.jlink_output import same_id
-from tan.core.jlink_probe import canon_serial
 from tan.core.old_data_question import KEEP, OTHER_BOARD, RESTORE, Question, Saved
+from tan.core.open_flash_record import can_be, newest_open, probe_key, record_key
 from tan.core.sector_pad import Region
 
 PROBE_BUSY = "flash.probe-busy"
@@ -56,34 +56,22 @@ class Refused(FlashPlanError):
         self.code, self.probe_code = code, probe_code
 
 
-def probe_key(serial: str | None, usb_path: str | None) -> tuple[str, str]:
-    return canon_serial(serial or ""), usb_path or ""
-
-
-def _key(record: backup.Record) -> tuple[str, str]:
-    return probe_key(record.probe_serial, record.usb_path)
-
-
-def can_be(record: backup.Record, ours: tuple[str, str]) -> bool:
-    """Only another serial number shows another probe: the same probe can be on another USB port
-    now, and a record without a probe can be of any."""
-    return not _key(record)[0] or not ours[0] or _key(record)[0] == ours[0]
-
-
 def writes_to_another(
     record: backup.Record, ours: tuple[str, str], attached: Collection[tuple[str, str]],
 ) -> bool:
     """Two probes can have the same serial number. While its J-Link runs, the probe of `record`
     stays where it is; so when both are on USB now, it is not the one of this run."""
-    probe = _key(record)
+    probe = record_key(record)
     return (probe[0] == ours[0] and "" not in (probe[1], ours[1]) and probe[1] != ours[1]
             and {(path, serial) for serial, path in (probe, ours)} <= {*attached}
             and bool(record.session)
             and jlink_detached.session_runs(record.session) is jlink_detached.Runs.YES)
 
 
-def _has_data(record: backup.Record) -> bool:
-    return any(s.old.count(0xFF) != len(s.old) for s in record.sectors)
+def _has_data(record: backup.Record, still_open: bool = False) -> bool:
+    """`still_open`: only in the sectors that no later flash has written."""
+    return any(s.old.count(0xFF) != len(s.old) for s in record.sectors
+               if not still_open or s.state == backup.OPEN)
 
 
 def _oldest_with_data(records: list[backup.Record]) -> backup.Record | None:
@@ -130,11 +118,9 @@ def earlier_open(serial: str | None, usb_path: str | None) -> str:
     with contextlib.suppress(backup.StoreError, OSError):
         records, _damaged = backup.read_store(backup.default_store(os.environ))
         ours = probe_key(serial, usb_path)
-        for record in reversed(records):
-            if (record.state == backup.OPEN and not record.write_good
-                    and can_be(record, ours)):
-                same = bool(ours[0]) and _key(record)[0] == ours[0]
-                return messages.earlier_open(str(record.path), same)
+        if (record := newest_open(records, ours)) is not None:
+            same = bool(ours[0]) and record_key(record)[0] == ours[0]
+            return messages.earlier_open(str(record.path), same)
     return ""
 
 
@@ -177,6 +163,8 @@ class OldRecords:
         self.read: Mapping[int, bytes] = {}
         #: The same sectors with the lost data in them, when this run puts it back.
         self.put_back: Mapping[int, bytes] = {}
+        #: After a good write: the addresses of the programs of an older record that it did not write again.
+        self.not_written: dict[Path, list[str]] = {}
 
     # ── before J-Link starts ────────────────────────────────────────────────
 
@@ -201,7 +189,7 @@ class OldRecords:
         """Give interrupted records their real name. The lock of their probe shows that no other
         tan is just saving them; without it they stay as they are."""
         for record in backup.unfinished(self.store):
-            probe = _key(record)
+            probe = record_key(record)
             if probe == self.ours:
                 backup.adopt(record)
             elif self._may_lock(probe):
@@ -221,7 +209,7 @@ class OldRecords:
         another or no USB path. A run saves its record before its J-Link starts, so without the
         lock this run could clear the mark of one that is alive."""
         held = {self.ours}
-        for probe in sorted({_key(r) for r in marked} - held):
+        for probe in sorted({record_key(r) for r in marked} - held):
             if not self._may_lock(probe):
                 continue
             if not locks.enter_context(
@@ -245,7 +233,7 @@ class OldRecords:
             r for r in marked if sessions.get(r.path) is not jlink_detached.Runs.NO
             and not (r.write_ended and r.session is None) and r.path not in self.first_said], ended)
         cleared = {}
-        for record in (r for r in marked if _key(r) in ended):
+        for record in (r for r in marked if record_key(r) in ended):
             # Before the mark goes: tan can be stopped in between. Without a USB path: the probe can
             # have another one now, and another probe can have the same serial number.
             if not record.write_ended and not (
@@ -278,7 +266,7 @@ class OldRecords:
             self.first_said |= dict.fromkeys((r.path for r in unknown), self._ask(
                 questions.about_jlink(
                     _saved(unknown), any(_has_data(r) for r in unknown), self.probe, seen is False,
-                    any(_key(r) not in ended for r in unknown), _script(unknown)),
+                    any(record_key(r) not in ended for r in unknown), _script(unknown)),
                 STILL_RUNNING))
             self.said = dict(self.first_said)
             self._look_for_jlink(marked)  # the answer can have taken two minutes
@@ -317,7 +305,7 @@ class OldRecords:
         # A good write of this probe hides the older records, but it is never a question itself.
         records = [
             r for r in self._usable() if self.said.get(r.path) != OTHER_BOARD
-            and (not r.write_good or _key(r) == self.ours)]
+            and (not r.write_good or record_key(r) == self.ours)]
         found = {
             base: [m for m in rerun.find_missing(base, data, regions, records)
                    if not m.record.write_good]
@@ -370,19 +358,21 @@ class OldRecords:
         """Only the user can know whether a record of another probe is of this board. After a good
         write there is never a question, and `KEPT` loses nothing."""
         said = self.said.get(record.path)
-        same = _key(record)[0] == self.ours[0] if record.write_good else (
-            _key(record) == self.ours != _UNNAMED)
+        same = record_key(record)[0] == self.ours[0] if record.write_good else (
+            record_key(record) == self.ours != _UNNAMED)
         return said in (RESTORE, KEEP) or said is None and same
 
     def close(self, regions: Sequence[Region], after: Mapping[int, bytes]) -> None:
         """After a good write of `regions`. `after`: the written sectors, as a new J-Link session
         read them, or nothing. A record is `KEPT`, and never deleted, when its data was not seen on
-        the board before or after the write."""
+        the board before or after the write. It stays open while one of its programs may be incomplete
+        (`rerun.not_written`): a restart is as dangerous as before, and `tan reset` must ask (tan-cli#1731)."""
         touched = rerun.sectors_of(regions)
         for record in filter(self._superseded, self._usable()):
             states, said = {}, self.said.get(record.path)
             why = questions.SUPERSEDED if said or record.write_good or not _has_data(record) else (
                 questions.NOT_SEEN)
+            left = [] if record.write_good else rerun.not_written(record, regions)
             for base in (s.address for s in record.sectors if s.address in touched):
                 boards = [b[base] for b in (self.read, after) if base in b]
                 seen = any(rerun.is_there(record, base, b) for b in boards)
@@ -392,48 +382,51 @@ class OldRecords:
                     why = questions.CHANGED_LATER
             if why == questions.NOT_SEEN and all(
                     state == backup.DONE or base in self.put_back and rerun.is_there(
-                        record, base, self.put_back[base]) for base, state in states.items()):
+                        record, base, self.put_back[base]) for base, state in states.items()) and not any(
+                    s.state == backup.KEPT for s in record.sectors):
                 why = questions.SUPERSEDED  # this run has just written the same data
+            if not (left or record.write_good):  # behind a shorter new program there is nothing to save
+                states.update((s.address, backup.DONE) for s in record.sectors if s.address not in touched
+                              and s.state == backup.OPEN and rerun.nothing_beside(record, s.address))
             if said == KEEP:
                 why = questions.ANSWERED
-            if states or not record.sectors:  # without sectors: that write only may be incomplete
-                self._close(record, states, why, regions)
+            if left:
+                self.not_written[record.path] = [hex_addr(i.address) for i in left]
+            # Without an open sector: only its programs may be incomplete.
+            if states or not any(s.state == backup.OPEN for s in record.sectors):
+                self._close(record, states, why, bool(left))
         self.show()
 
     def _close(
-        self, record: backup.Record, states: Mapping[int, str], why: str,
-        regions: Sequence[Region],
+        self, record: backup.Record, states: Mapping[int, str], why: str, incomplete: bool,
     ) -> None:
-        """Close these sectors. A record without an open sector is closed, and `jlink.closedBackups`
-        says so."""
+        """Close these sectors. A record without an open sector is closed, and `jlink.closedBackups` says so.
+        Not while one of its programs may be `incomplete`."""
         try:
-            after = backup.settle_sectors(record, states)
+            after = backup.settle_sectors(record, states, incomplete)
         except backup.StoreError as err:  # for example, the user moved the folder away
             self.block.setdefault("backup", {})["error"] = str(err)
             return
         self.open = [after if r.path == record.path else r for r in self.open]
         if after.state == backup.OPEN:
             return
-        # A failed write can have left these incomplete, and this one did not write them.
-        left = [] if record.write_good else [
-            hex_addr(i.address) for i in record.images
-            if not any(r.address < i.end and i.address < r.end for r in regions)]
         self.block.setdefault("closedBackups", []).append({
             **_saved([record])[0].row(), "state": after.state,
             "reason": questions.ON_BOARD if after.state == backup.DONE else why,
-            "programNotWritten": left})
+            "programNotWritten": []})  # always empty: such a record stays open (`show`)
 
     def show(self) -> None:
         """`jlink.openBackups`. A record of another chip is of another board."""
         left = [r for r in self._usable() if r.state == backup.OPEN]
-        first = _oldest_with_data([r for r in left if not r.write_good])
+        first = next((r for r in left if not r.write_good and _has_data(r, True)), None)
         self.block.pop("openBackups", None)
         if left:
             self.block["openBackups"] = {
                 "count": len(left), "oldestWithData": str(first.path) if first else None,
                 "records": [
-                    {**_saved([r])[0].row(), "onlyErased": not _has_data(r),
-                     "writeGood": r.write_good}
+                    {**_saved([r])[0].row(), "onlyErased": not _has_data(r, True),
+                     "writeGood": r.write_good, "entry": r.entry,
+                     "programNotWritten": self.not_written.get(r.path, [])}
                     for r in left]}
 
 
@@ -454,6 +447,4 @@ def closed_warnings(jlink: Mapping[str, Any]) -> list[str]:
     """What the user must look at after tan has closed a folder."""
     return [text for r in jlink.get("closedBackups", ()) for text in (
         *([questions.changed_later(r["path"])] if r["reason"] == questions.CHANGED_LATER else []),
-        *([questions.not_seen(r["path"])] if r["reason"] == questions.NOT_SEEN else []),
-        *([questions.program_not_written(r["created"], r["programNotWritten"])]
-          if r["programNotWritten"] else []))]
+        *([questions.not_seen(r["path"])] if r["reason"] == questions.NOT_SEEN else []))]

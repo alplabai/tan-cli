@@ -20,7 +20,9 @@ from pathlib import Path
 
 import pytest
 
+from tan.core import flash_backup as backup
 from tan.core import jlink_session
+from tan.core.sector_pad import Region
 
 #: The script refuses to run on macOS (test_board_repeat_test_source.py checks that).
 NOT_ON_MACOS = pytest.mark.skipif(sys.platform == "darwin", reason="the script does not run on macOS")
@@ -137,6 +139,8 @@ def _clean(monkeypatch, tmp_path):
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    for key in ("XDG_STATE_HOME", "LOCALAPPDATA"):  # the store of tan's flash records
+        monkeypatch.setenv(key, str(home))
     names = [n for n in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK") if hasattr(signal, n)]
     before = {n: signal.getsignal(getattr(signal, n)) for n in names}
     yield
@@ -798,3 +802,24 @@ def test_the_removed_options(tmp_path, gone):
     with pytest.raises(SystemExit) as stopped:
         brt.main(_args(_bench(tmp_path), gone))
     assert stopped.value.code == 2
+
+
+@pytest.mark.parametrize("stage", ["ram", "flash"])
+@pytest.mark.parametrize("serial,stops", [(SERIAL, True), (None, True), ("000999000777", False)])
+def test_an_open_flash_stops_the_stage_before_its_first_run(tmp_path, stage, serial, stops):
+    """tan-cli#1731. In the flash stage tan asks only at a sector that has lost data, and that can be in the
+    second project: after a write."""
+    made = backup.save_record(
+        backup.default_store(os.environ), "m55_he", [(Region("atoc", 0x80300A50, 16), b"\1" * 16)],
+        {0x80300000: b"\x33" * 0x4000}, probe_serial=serial)
+    backup.set_jlink_may_run(made, False)
+    tan = _bench(tmp_path)
+    code, record, text = _run(tan, *(FLASH if stage == "flash" else ("--stage", "ram")))
+    runs = [r for r in record["runs"] if r["kind"] == stage]
+    assert bool(runs) is not stops
+    if stops:
+        assert code == 2 and f"so tan can stop the {stage} stage with a question" in text
+        assert made.path.name not in text and "flash-backups" not in text  # no part of a local path
+        assert str(made.path) in "\n".join(record["details"])
+    else:
+        assert code == 3

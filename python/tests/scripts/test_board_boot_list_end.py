@@ -3,6 +3,8 @@
 and `--compare`. The simulated bench is that of `test_board_boot_list_test.py`."""
 from __future__ import annotations
 
+import json
+import os
 import re
 import sys
 from dataclasses import replace
@@ -11,7 +13,9 @@ from pathlib import Path
 import pytest
 
 from tan.commands import flash_cmd, flash_raw, jlink_runner
+from tan.core import flash_backup as backup
 from tan.core.jlink_probe import JLinkProbe
+from tan.core.sector_pad import Region
 from tests.scripts.test_board_boot_list_test import (  # noqa: F401 -- fixtures
     AREA, AREA_END, BY_PROBE, CHIP, END, HE_AT, HP_AT, LOCKUP, SECTOR, SPOT, START, _area, _compare,
     _no_visible_jlinks, _own_flash_backup_store, _real, _refused, _written,
@@ -59,6 +63,42 @@ def test_a_start_in_a_folder_above_the_wrapper_is_refused(bench, monkeypatch):
     assert "`tan reset` would refuse to run" in _refused(bench, *_real(bench, "B1"))
     said = (bench.tmp / "out" / "results.json").read_text(encoding="utf-8")
     assert "lives under the current directory" in said and ble.notes() == []
+
+
+def _open_flash(serial="600000042", readable=True, usb_path="1-2"):
+    made = backup.save_record(
+        backup.default_store(os.environ), "m55_he", [(Region("atoc", HE_AT + 16, 16), b"\1" * 16)],
+        {HE_AT: b"\x33" * SECTOR}, probe_serial=serial, usb_path=usb_path)
+    backup.set_jlink_may_run(made, False)
+    if not readable:
+        (made.path / backup.MANIFEST).write_text("{}", encoding="utf-8")
+    return made
+
+
+STOPPED_RESET = "may be incomplete, so `tan reset` would refuse to run in the middle of this test"
+
+
+@pytest.mark.parametrize("readable", [True, False])
+@pytest.mark.parametrize("group", [["--group", "B4"], ["--group", "B1"]])
+def test_an_open_flash_stops_before_the_first_write(bench, group, readable):
+    """`tan reset` refuses then (tan-cli#1731), and the old content would not come back."""
+    made = _open_flash(readable=readable)
+    given = _area("B4") if "B4" in group else _real(bench, "B1")
+    for more in ([], ["--despite-open-run"]):
+        assert STOPPED_RESET in _refused(bench, *given, *BY_PROBE, *more, name=f"out{len(more)}")
+        said = json.loads((bench.tmp / f"out{len(more)}" / "results.json").read_text(encoding="utf-8"))
+        assert str(made.path) in "\n".join(said["details"]) and bench.reads == 0 and ble.notes() == []
+
+
+def test_an_open_flash_is_found_after_the_first_read_names_the_probe(bench):
+    _open_flash(usb_path="9-9")
+    assert STOPPED_RESET in _refused(bench, *_area("B4"), "--probe-usb-path", "1-2")
+    assert bench.reads == 1 and bench.flashes == 0 and ble.notes() == []
+
+
+def test_an_open_flash_of_another_probe_does_not_stop_the_test(bench):
+    _open_flash("000999000777")
+    assert bench.run(*_area("B4"))[0] == 4
 
 
 # ── the way back ────────────────────────────────────────────────────────────

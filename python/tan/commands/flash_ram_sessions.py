@@ -271,6 +271,8 @@ class RamSessions:
             words, end = res.message() or res.problem or "", jr.refusal(self.runner.guard)
             if end == jr.STILL_RUNNING:
                 return Refusal(words, "flash.jlink-still-running")
+            if end == jr.EARLIER_OPEN:
+                return Refusal(words, "flash.earlier-flash-open")
             if end == "busy":  # nothing is wrong with the probe
                 return Refusal(words, "flash.probe-busy")
             loads = any(a.kind is Kind.RAM_LOAD for a in self.runner.attempts)

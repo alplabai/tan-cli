@@ -126,6 +126,40 @@ def is_there(record: Record, base: int, board: bytes) -> bool:
         for data in (sector.old[lo - base : hi - base],))
 
 
+def nothing_beside(record: Record, base: int) -> bool:
+    """This saved sector had nothing but 0xFF beside the images, and the failed write left nothing there."""
+    return is_there(record, base, b"\xff" * SECTOR_BYTES) and not any(
+        base <= at < base + SECTOR_BYTES for at, _data in record.changed)
+
+
+#: The names of an image in a record: of `tan flash --raw`, and of the boot list.
+RAW, LIST = "raw", "atoc"
+
+
+def not_written(record: Record, regions: Sequence[Region]) -> list[Region]:
+    """The images of `record` that a good write of `regions` did not replace, so they may still be incomplete.
+    Replaced means: every byte of the image was written, or
+
+    * a program starts at the same address. A new build can be shorter, and the core uses nothing behind it. Not
+      for `--raw`: such a file can hold more than one program;
+    * the boot list ends at the same address. It always ends at the end of its place, and a smaller one starts
+      later."""
+    def in_its_place(new: Region, old: Region) -> bool:
+        if RAW in (new.name, old.name) or (new.name == LIST) != (old.name == LIST):
+            return False
+        return new.end == old.end if old.name == LIST else new.address == old.address
+
+    def replaced(old: Region) -> bool:
+        if any(in_its_place(new, old) for new in regions):
+            return True
+        at = old.address
+        for new in sorted(regions, key=lambda r: r.address):
+            if new.address <= at:
+                at = max(at, new.end)
+        return at >= old.end
+    return [image for image in record.images if not replaced(image)]
+
+
 def sectors_of(regions: Sequence[Region]) -> set[int]:
     """The base address of every sector that a write of `regions` touches."""
     return {base for r in regions for base in range(*whole_sectors(r), SECTOR_BYTES)}

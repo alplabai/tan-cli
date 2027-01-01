@@ -629,15 +629,25 @@ probe, and the probe of this run when it is not the same:
 - **When a folder is closed:** a good write closes the older folders of the same probe (serial number
   and USB port) for its sectors, because the new folder has all the data. The state is `done` when tan saw
   the old data on the board, else `kept`; tan never deletes a `kept` one. If you flash another board
-  with the same probe after an interrupted flash, tan does not ask about the first board any more.
+  with the same probe after an interrupted flash, tan does not ask about the data of the first board any more.
   `flash.backup-closed` then names the folder one time. The same warning comes when a program has
   changed the data since the interrupted flash. `jlink.closedBackups` names each closed folder
   and the reason. An interrupted flash without a probe serial number is closed only by your answer.
-  `flash.backup-closed` also warns when that earlier flash did not end properly and this one did not write
-  its program again, because that program may be incomplete. When tan cannot change a folder, it says
+  When tan cannot change a folder, it says
   so in one line (`jlink.backup.error`), and the write is still good.
+- **When a folder stays open after a good flash:** that earlier flash did not end properly, and this one did not
+  write its program again, so that program may be incomplete. `flash.backup-open` names the program and its
+  address at each flash, and `programNotWritten` in `jlink.openBackups.records` has the address (the
+  same field in `jlink.closedBackups` is always empty). Run that flash again. If you
+  do not need that program any more, move the folder to another place. tan does not ask again about old data in the
+  sectors that the good flash has written. A program counts as written again when all its bytes were written, or
+  when a program was written to the same start address: a new build can be shorter. For a boot list, its end counts.
+  After `--raw`, only all its bytes count. One flash must write all the programs of the earlier one: after an
+  interrupted flash of two cores, flash both together. If old data was behind a longer earlier program and the
+  shorter one does not reach it, the folder stays open too, because tan did not look there.
 - **`tan flash --raw`** takes whole sectors, so it saves no data and never asks about lost data. After
-  a failed `--raw` write its folder stays `open` until the next good write with the same probe.
+  a failed `--raw` write its folder stays `open` until one good write covers all its bytes. If you repaired the
+  board in another way, move the folder to another place.
 - **`jlink.oldData`** has the question (`jlink` or `data`), its ID, the options (`answers`), the answer,
   the folders with their probes (`from`), the probe of this run (`thisProbe`), and for lost data the
   number of bytes, the first address, and whether the data was put back (`restored`), from which
@@ -667,7 +677,8 @@ written ranges in a new J-Link session that writes nothing.
   core did not answer any more. `tan probe identify --attach` is such an access too, so it is no
   first step here. Run the same command again. If the core does not answer any more, that fails too,
   and tan cannot repair the board: do not switch it off, and contact Alp Lab support with the folder
-  that tan names. It has the data from before this flash.
+  that tan names. It has the data from before this flash. `tan reset` and a load into the RAM ask first in this
+  state: see [Restarting a board with an incomplete flash](#restarting-a-board-with-an-incomplete-flash-tan-cli1731).
 - **When J-Link crashes in a session that writes nothing** (halt check, read of the boot list, read-back
   or boot check), tan runs that session again, up to 3 times in total, but only when the output proves
   that J-Link had not reached the board. Measured with J-Link V9.74: exit status 139 right
@@ -1170,6 +1181,48 @@ on the runner, from `flash_args.runner` or the `flash-runner:` line in `zephyr/r
 - Its session has a folder in `~/.local/state/tan/jlink-reads/` (Windows: `%LOCALAPPDATA%\tan\jlink-reads\`).
   `data.entries[].west` in the JSON output has `runner`, `refused`, `chipDataUnread` (only with that warning), and
   `session` with `folder`, `pid`, `end` and `survivesParent`.
+
+### Restarting a board with an incomplete flash (tan-cli#1731)
+
+After a flash that did not end well, the flash memory can hold an incomplete program. The board may then not
+start again after a restart. `tan reset` restarts the chip, and `tan flash --ram` can restart it when it
+connects or cleans up. A live `tan model run --device` or `ab --device` loads into the RAM in the same way. So
+these commands ask once while the record of such a flash is open:
+
+* The record is on the PC, so no J-Link starts before the answer. Nothing else can use the probe through tan
+  while the question waits.
+* The question says what can happen, what to do first (repeat that `tan flash`, with the board switched on), and
+  which flash it was: its entry, time and folder. Only `yes` goes on. Anything else, or no answer in 120 seconds,
+  stops with `flash.earlier-flash-open` and exit 1.
+* A run that cannot ask (no terminal, `--non-interactive`, `--ci`, `--format json`) stops at once.
+  `--allow-incomplete-flash` says yes in advance. Use it for one run and not in a fixed script.
+* If the repeated flash fails too, leave the board switched on and contact Alp Lab support with the folder that tan
+  names ([After a failed write](#after-a-failed-write)).
+* After a yes, the command does what it did before this question existed. The record stays open.
+* **When the question comes again after a good repeat:** a good flash closes the record only when it has the same
+  probe at the same USB port and the same chip ID, because two probes can have the same serial number. It must also
+  have written the programs of that flash again: a good flash of another program does not repair the first one. If you
+  have already repeated that flash without an error, do not need that program any more, or it was another board,
+  move the folder that the question names to another place. tan does not delete it or close it by itself, and does not say that a later flash repaired the board.
+* When a J-Link of the earlier flash may still write, the command stops with `flash.jlink-still-running`
+  as before. This comes first, and `--allow-incomplete-flash` does not change it.
+* tan compares the serial number of the probe. A record with another serial number is of another
+  board and no question. The USB port alone does not show another board, because you can move the probe. When
+  the record or the run has no serial number, tan asks, too, and says that it cannot tell whether it was this board.
+  Two probes with the same serial number look the same here, so the question names the USB port of that flash when
+  this run uses another one.
+* `tan model ab` loads two programs and asks at most once, before the first load. A typed yes counts for the
+  same flash at the second load. When only then another flash is found open, for example because the second project uses
+  another probe, tan stops there and does not ask.
+* A record that tan cannot read counts, unless it still shows the serial number of another probe.
+* `--dry-run` and a `--ram` run without `--confirm` do not reach the board and do not ask.
+
+Only flashes with such a record count: Flow D and `--raw`. **`tan probe` and `tan doctor` do not ask, although their
+access to the board carries the same risk:** do not use them first on such a board. `tan model` with a saved console
+(`--capture`, `--against-capture`) does not reach the board and does not ask.
+
+After `flash.old-data-changed`, tan itself can advise `tan flash --ram --allow-incomplete-flash`. The option is right
+there, because J-Link reported that nothing was written. tan does not give this advice when an earlier flash is open.
 
 ### Interrupted runs and Windows
 

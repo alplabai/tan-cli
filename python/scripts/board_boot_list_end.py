@@ -33,6 +33,8 @@ HE, HP = "m55_he", "m55_hp"
 START_S = 5.0
 #: Every write was good and the old content is back, but the last compare is missing.
 EXIT_OPEN = 4
+#: `tan reset` refuses then (tan-cli#1731), and after the first write the old content would not come back.
+RESET_REFUSED = "`tan reset` would refuse to run in the middle of this test"
 LEAVE = "Leave the board switched on, do not reset it, and start no other flash."
 
 
@@ -150,9 +152,10 @@ class End(brt.Test):
         return {"serial": serial or None,
                 "usbPath": self.board.get("usbPath") or self.args.probe_usb_path}
 
-    def check_open(self) -> None:
+    def check_open(self, after_a_read: bool = False) -> None:
         """Refuse while a run on this probe is open. Only a probe that is certainly another one
-        does not count, so without a probe option every open run counts."""
+        does not count, so without a probe option every open run counts. Then the same for a flash of
+        tan, where the first read names the probe if no option does. No option allows that one."""
         mine = self._known_probe()
         for path, note in notes():
             key = "serial" if mine["serial"] and note.get("serial") else "usbPath"
@@ -166,6 +169,8 @@ class End(brt.Test):
                 raise CannotRun(text, where)
             say(f"You start although {text}, so nobody knows whether the board holds its old "
                 f"content ({where}).")
+        if mine["serial"] or after_a_read:
+            self.check_open_flash(RESET_REFUSED)
 
     def open_note(self) -> None:
         """Before the first write. Without the note there is no write."""

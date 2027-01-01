@@ -223,6 +223,7 @@ from tan.core.flow_d_messages import (
     RESET_NOT_SEEN, STOP_CHECK, STOP_CHIP, boot_check_unfinished, no_reset_note, previous_program_runs,
     write_differs, wrong_chip,
 )
+from tan.core.old_data_question import drop_repaired
 from tan.core import flow_d_confirm, flow_d_power_advice as power_advice, flow_d_running as running
 from tan.core.flow_d_uptime import (
     load_elf,
@@ -4896,6 +4897,7 @@ def _run(
     exit_code = ExitCode.RUNTIME_FAILURE if failed > 0 else ExitCode.SUCCESS
     if co_rows:
         entries = [row for i, e in enumerate(entries) for row in [e, *co_rows.get(i, ())]]
+    drop_repaired(entries, text_lines, issues)
     power_advice.check(entries, text_lines, issues, ctx.stopped_by)
     if (connection := ctx.sessions.connection()) is not None:
         run_data["connection"] = connection
@@ -5163,6 +5165,7 @@ def flash(
     no_reset: bool = options.NO_RESET,
     readback: bool = options.READBACK,
     old_data: list[str] = options.OLD_DATA,
+    allow_incomplete_flash: bool = options.ALLOW_INCOMPLETE,
     non_interactive: bool = options.NON_INTERACTIVE,
     ci: bool = options.CI,
     no_device_config: bool = typer.Option(
@@ -5264,7 +5267,7 @@ def flash(
         raise typer.BadParameter(NO_RESET_UNUSED)
     if ram is True and (readback is True):
         raise typer.BadParameter("--ram never writes, so there is nothing to --readback")
-    answer = options.old_data_answer(old_data, non_interactive, ci, json_mode, ram)
+    answer = options.old_data_answer(old_data, non_interactive, ci, json_mode, ram, allow_incomplete_flash)
 
     # Resolved OUTSIDE the guard: `project_obj` is reported on every path
     # including the internal-failure one, and `_resolve_project` is pure string

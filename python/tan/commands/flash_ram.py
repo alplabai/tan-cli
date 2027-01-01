@@ -47,7 +47,7 @@ from dataclasses import replace
 from typing import Any
 
 from tan.commands import flash_cmd as fc
-from tan.commands import flash_ram_halt, flash_ram_memory, flash_ram_port, flash_watchdog
+from tan.commands import flash_ram_halt, flash_ram_memory, flash_ram_port, flash_watchdog, open_flash
 from tan.commands import jlink_runner as jr
 from tan.core.flash_plan import (
     FlashPlanError,
@@ -515,7 +515,7 @@ def _run_ram_entry(
     guard = fc._ProbeGuard(selection, snapshot, ctx.enumerate_probes, probe_echo)
     sessions = RamSessions(
         report, stack.enter_context(contextlib.closing(jr.JlinkRunner(found, f"tan flash --ram [{entry_id}]",
-            jr.transcript_file(f"{METHOD}-{entry_id}", ctx.build_root), guard))),
+            jr.transcript_file(f"{METHOD}-{entry_id}", ctx.build_root), guard, asks=open_flash.for_ram(ctx, report)))),
         options, pre, probe_wording(ctx, target), expected, source, dtcm_kb=apertures.dtcm_kb)
     if ctx.require_dpidr and expected is None:
         return fail(

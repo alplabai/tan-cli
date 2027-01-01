@@ -15,6 +15,7 @@ from tan.commands import flash_cmd, jlink_running
 from tan.commands.flash_options import OldDataAnswer
 from tan.core import flash_backup as backup
 from tan.core.flow_d_messages import NEW_ACCESS
+from tan.core.sector_pad import Region
 from tests.commands import jlink_double
 from tests.commands.fake_board import SECTOR, Board, parse
 from tests.commands.flow_d_transcripts import is_board_read, is_halt_check, is_halted_read
@@ -283,13 +284,28 @@ def test_the_second_failed_check_stops_the_run(tmp_path, monkeypatch):
     assert "wrote nothing" not in _message(out) and "also when tan tried again" in _message(out)
     assert "Keep the board switched on" in _message(out)
     assert _jlink(out)["haltBeforeWrite"]["written"] == "unknown"
-    assert "tan flash --ram" in _message(out) and "Stop Linux" in _message(out)
+    assert "Stop Linux, or (on an Ensemble E8)" in _message(out) and (
+        "with `tan flash --ram --allow-incomplete-flash`, and then run the same command again at once. That option "
+        "is right here, because J-Link reported that nothing was written.") in _message(out)
     assert "incomplete program" not in _message(out)
     board = Board()
     board.poke(ATOC_SECTOR + 0x10, b"\x83")
     assert fake.board.read(ATOC_SECTOR, SECTOR) == board.read(ATOC_SECTOR, SECTOR)
     # That nothing was written is only what J-Link says, so the last record stays.
     assert [(r.state, r.jlink_may_run) for r in _records()] == [("done", False), ("open", False)]
+
+
+def test_the_second_failed_check_over_an_earlier_open_flash_offers_no_ram(tmp_path, monkeypatch):
+    """That one can have left an incomplete program, so the option would be wrong."""
+    made = backup.save_record(
+        _store(), "m55_he", [(Region("atoc", ATOC_AT, 16), b"\1" * 16)], {ATOC_SECTOR: Board().read(ATOC_SECTOR, SECTOR)},
+        probe_serial=C_SERIAL, usb_path="9-9")
+    backup.set_jlink_may_run(made, False)
+    JLink(monkeypatch, before=_change_before(1, 3))
+    out = _flash(tmp_path, monkeypatch, probe_kwargs=ON_C)
+    assert _codes(out)[0] == "flash.old-data-changed"
+    assert "Stop Linux, and then run the same command again at once. If it fails again" in _message(out)
+    assert "--ram" not in _message(out)
 
 
 def test_after_the_second_failed_check_no_other_entry_starts(tmp_path, monkeypatch):

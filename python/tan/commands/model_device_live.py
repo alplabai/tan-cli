@@ -18,11 +18,12 @@ from __future__ import annotations
 
 import os
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 
 from tan.commands import flash_cmd, flash_ram_port
+from tan.commands.flash_options import OldDataAnswer
 from tan.commands.build_output import ProjectContext
 from tan.core.jlink_probe import is_valid_usb_path
 from tan.core.link_refusal import RAM_RUN_ONLY_METHOD
@@ -49,9 +50,13 @@ class LiveOptions:
     against_project: str | None = None
     #: The user's own `--board-yaml`, forwarded to Flow C; `None` when left at the default.
     board_yaml: str | None = None
+    #: How the question about an earlier flash can be answered (`open_flash`, tan-cli#1731). One object for
+    #: both sides of `ab`: a typed yes counts for both.
+    given: OldDataAnswer = field(default_factory=OldDataAnswer, compare=False)
 
     def any_set(self) -> bool:
-        return self != LiveOptions(sdk_root=self.sdk_root, board_yaml=self.board_yaml)
+        plain = LiveOptions(sdk_root=self.sdk_root, board_yaml=self.board_yaml)
+        return self.given.incomplete is True or self != plain
 
 
 @dataclass(frozen=True)
@@ -147,6 +152,8 @@ def _provenance(entry: dict, live: LiveOptions, console_path: str | None = None)
         block["dpidr"] = jlink["dpidr"]
     if console_path:
         block["consolePath"] = console_path
+    if entry.get("earlierFlash"):  # the user let the run go on (tan-cli#1731)
+        block["earlierFlash"] = entry["earlierFlash"]
     return block
 
 
@@ -227,6 +234,7 @@ def live_console(context: ProjectContext, label: str | None, live: LiveOptions) 
         ram=True,
         ram_console=True,
         ram_wait=live.wait,
+        old_data=live.given,
         ram_result_gate=False,  # tan-cli#1643: the model parser judges RESULT lines (#1387)
     )
     entries = data.get("entries") or []
