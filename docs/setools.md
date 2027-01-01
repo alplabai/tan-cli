@@ -629,7 +629,7 @@ probe, and the probe of this run when it is not the same:
 - **When a folder is closed:** a good write closes the older folders of the same probe (serial number
   and USB port) for its sectors, because the new folder has all the data. The state is `done` when tan saw
   the old data on the board, else `kept`; tan never deletes a `kept` one. If you flash another board
-  with the same probe after an interrupted flash, tan does not ask about the first board any more.
+  with the same probe after an interrupted flash, tan does not ask about the data of the first board any more.
   `flash.backup-closed` then names the folder one time. The same warning comes when a program has
   changed the data since the interrupted flash. `jlink.closedBackups` names each closed folder
   and the reason. An interrupted flash without a probe serial number is closed only by your answer.
@@ -646,7 +646,8 @@ probe, and the probe of this run when it is not the same:
   interrupted flash of two cores, flash both together. If old data was behind a longer earlier program and the
   shorter one does not reach it, the folder stays open too, because tan did not look there.
 - **`tan flash --raw`** takes whole sectors, so it saves no data and never asks about lost data. After
-  a failed `--raw` write its folder stays `open` until the next good write with the same probe.
+  a failed `--raw` write its folder stays `open` until one good write covers all its bytes. If you repaired the
+  board in another way, move the folder to another place.
 - **`jlink.oldData`** has the question (`jlink` or `data`), its ID, the options (`answers`), the answer,
   the folders with their probes (`from`), the probe of this run (`thisProbe`), and for lost data the
   number of bytes, the first address, and whether the data was put back (`restored`), from which

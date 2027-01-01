@@ -3,23 +3,32 @@
 the board can still hold an incomplete one, and `tan reset` must go on asking. With the real `tan flash`."""
 from __future__ import annotations
 
+import json
 import os
+import shutil
 
 import pytest
+from typer.testing import CliRunner
 
-from tan.commands import jlink_running
+from tan.cli import app
+from tan.commands import flash_cmd, jlink_running
 from tan.core import flash_backup as backup
 from tan.core import open_flash_question as words
 from tan.core.old_data_question import not_seen, program_not_written
+from tan.core.jlink_probe import JLinkProbe
 from tan.core.open_flash_record import find
 from tan.core.sector_pad import Region
+from tests.commands import test_flash_raw as raw
+from tests.commands import test_reset_command as reset
 from tests.commands.fake_board import SECTOR, Board
+from tests.commands.flow_d_transcripts import DONE, HALTED, LOADED
 from tests.commands.test_flash_old_records import _interrupted, _rerun
 from tests.commands.test_flash_sector_guard import (
     APP, APP_AT, ARGS, ATOC, ATOC_AT, ATOC_SECTOR, C_SERIAL, _codes, _issue, _jlink, _records,
 )
 from tests.commands.test_flash_write_guard import _two_slices
 
+reset_env = reset.env
 USB, ELSEWHERE = "3-4.3", 0x80100000
 LATER = Region("app", ELSEWHERE, SECTOR)  # it ends on a sector border, so nothing is saved for it
 LIST = Region("atoc", ATOC_AT, len(ATOC))
@@ -65,6 +74,38 @@ def test_a_program_that_was_not_written_again_keeps_the_question(tmp_path, monke
         flash_args=ARGS.replace("0x80010000", "0x80100000"))
     assert out[0] == 0 and "flash.backup-open" not in _codes(out) and _state(old) != "open"
     assert _asked() is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="--raw needs POSIX")
+def test_a_failed_raw_write_and_then_a_shorter_program_at_its_address(tmp_path, monkeypatch, request):
+    """The whole way with the real commands: the raw file can hold more than that program."""
+    folder = tmp_path / "raw"
+    folder.mkdir()
+    with monkeypatch.context() as patch:
+        blobs, (path,) = raw._setup(folder, patch, blobs=[b"\x11" * (4 * SECTOR)])
+        raw.FakeJlink(patch, write_out=HALTED + LOADED + DONE, write_rc=1).blobs = blobs
+        assert raw._run(folder, [f"{path}@0x{APP_AT:08X}"])[0] == 1
+    (old,) = _records()
+    assert (old.state, old.jlink_may_run, old.probe_serial, old.usb_path) == ("open", False, C_SERIAL, USB)
+    assert [(i.name, i.address, i.size) for i in old.images] == [("raw", APP_AT, 4 * SECTOR)]
+
+    _fake, out = _rerun(tmp_path, monkeypatch, Board())
+    assert out[0] == 0 and _codes(out) == ["flash.backup-open"] and _state(old) == "open"
+    said = _issue(out, "flash.backup-open").message
+    assert f"did not write its program at 0x{APP_AT:08X} again" in said and f"move {old.path} to" in said
+
+    project = request.getfixturevalue("reset_env")
+    monkeypatch.setattr(flash_cmd, "enumerate_jlinks", lambda: [JLinkProbe(USB, C_SERIAL)])
+    jlink = reset.FakeJlink(monkeypatch, banner=(
+        f"TAN_PROBE_ISOLATED_USB_PATH={USB}\nS/N: 999000001\nScript processing completed.\n"))
+    args = ["reset", "--probe-usb-path", USB, "--project", str(project), "--format", "json"]
+    done = CliRunner().invoke(app, args)
+    body = json.loads(done.stdout)
+    assert done.exit_code == 1 and [i["code"] for i in body["issues"]] == ["flash.earlier-flash-open"]
+    assert str(old.path) in done.stdout and jlink.scripts == []
+    shutil.move(old.path, tmp_path / "kept")
+    done = CliRunner().invoke(app, args)
+    assert done.exit_code == 0 and "flash.earlier-flash-open" not in done.stdout and jlink.reset_scripts()
 
 
 def test_data_of_a_settled_sector_is_no_question_again(tmp_path, monkeypatch):
