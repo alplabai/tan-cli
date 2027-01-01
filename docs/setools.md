@@ -2325,7 +2325,8 @@ What is measured and what is not:
 | Data that was only in the cache reaches the memory, and nothing is written back later over the new image | measured with that older method and 1024 dirty lines: 3 of 3 runs with each version |
 | An image built with `CONFIG_DCACHE=n` runs with the data cache off, one with `CONFIG_DCACHE=y` with it on | measured with that older method: 5 of 5 runs of each image with each version |
 | A core that halts itself at a `BKPT` in the ITCM after `go` shows it in DHCSR and `Regs` in the same session | recorded with J-Link V9.74 and V10.16 |
-| The routine gives the same state, and the step is much shorter than 8.8 s to 9.5 s at 4000 kHz | **not measured on a board yet** (tan-cli#1750) |
+| The routine makes the load session shorter | measured with J-Link V10.16: 3.51 s, and 12.70 s with the older method (median of 3 runs each) |
+| With the routine, data that was only in the cache reaches the memory | measured with J-Link V10.16, 1024 dirty lines (32 KiB) in SRAM0, one run: 0 lines lost. A build that discards the cache instead lost all 1024 |
 | A load session that stops behind `exec SetRestartOnClose = 0` leaves the core halted, and a started image still runs after the normal end, also with `--watch`, `--ram-console` and `TAN_FLASH_RAM_HOLD=1` | **not proven on a board yet**. Recorded only for the halt check, which writes nothing: the core stayed halted |
 
 The measurements were made on the M55-HE of one E1M-AEN803 with J-Link V9.74 and V10.16 on Linux. Limits:

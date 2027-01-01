@@ -8,12 +8,14 @@ from types import SimpleNamespace
 import pytest
 
 from tan.commands import flash_ram_halt
+from tan.commands.flash_options import OldDataAnswer
 from tan.commands.flash_ram_sessions import with_cache_reset
 from tan.commands.jlink_process import Spawned
 from tan.core import ram_cache
 from tan.core.ram_run import RamImage
 from tests.commands.test_flash_ram import CLEAN_LOAD, HALT_OUT, SERIAL, _codes, core_check_out
 from tests.commands.test_flash_ram_a32 import GOOD, Board, run, setup
+from tests.commands.test_open_flash import record
 from tests.core.ram_cache_transcripts import CCR_ON, GEOMETRY, WRITES, ccr, ran
 from tests.core.ram_elf import elf
 
@@ -131,16 +133,40 @@ def test_no_reset_is_advised_while_an_earlier_flash_may_be_incomplete(monkeypatc
     assert said == (f"{text.partition(' Run `tan')[0]} Try again.{earlier}" if earlier else text)
 
 
-def test_a_routine_that_failed_loads_nothing(tmp_path, monkeypatch):
+def _routine_fails(board):
     """J-Link ends the script at the word that the routine did not write."""
-    setup(tmp_path, monkeypatch, elf())
-    board = Board(monkeypatch, GOOD)
     cut = CLEAN_LOAD.replace(ran(), ran(valid=5)).partition("J-Link>verifybin cache-result.bin")[0]
     board.tricks["load"] = Spawned(
         f"S/N: {SERIAL.lstrip('0')}\n{cut}J-Link>verifybin cache-result.bin 0xD8\n"
         "ERROR: Verify failed.\n\nScript processing completed.\n", returncode=1)
+
+
+def test_a_routine_that_failed_loads_nothing(tmp_path, monkeypatch):
+    setup(tmp_path, monkeypatch, elf())
+    board = Board(monkeypatch, GOOD)
+    _routine_fails(board)
     rc, entry, _i, _l, _d = run(tmp_path)
     assert rc == 1 and "5 lines of the data cache still have data" in entry["message"]
     assert "loaded" not in entry["ram"] and "started" not in entry["ram"]
     assert "the core should stay halted" in entry["message"]
     assert board.order[-1] == "load"  # no `go` afterwards: the old program cannot go on
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_question_about_an_earlier_flash_comes_before_the_routine(tmp_path, monkeypatch, fails):
+    """tan-cli#1731: the routine changes the core, so not one command of it is sent before a yes. When it fails
+    then, the core stays halted, and tan must not advise a plain reset of that board."""
+    setup(tmp_path, monkeypatch, elf())
+    board, made = Board(monkeypatch, GOOD), record(SERIAL)
+    if fails:
+        _routine_fails(board)
+    rc, entry, issues, _l, _d = run(tmp_path, old_data=OldDataAnswer(incomplete=False))
+    assert rc == 1 and "flash.earlier-flash-open" in _codes(issues) and board.scripts == []
+    assert str(made.path) in entry["message"] and "caches" not in entry["message"]
+
+    rc, entry, issues, _l, _d = run(tmp_path, old_data=OldDataAnswer(incomplete=True))
+    assert rc == fails and CLEAN in board.scripts[-1] and entry["earlierFlash"]["answer"] == "yes"
+    if fails:
+        assert "5 lines of the data cache still have data" in entry["message"]
+        assert "the core should stay halted" in entry["message"] and "`tan reset`" not in entry["message"]
+        assert entry["message"].count("An earlier flash") == entry["message"].count("keep it switched on") == 1
