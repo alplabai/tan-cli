@@ -1175,7 +1175,8 @@ on the runner, from `flash_args.runner` or the `flash-runner:` line in `zephyr/r
 
 After a flash that did not end well, the flash memory can hold an incomplete program. The board may then not
 start again after a restart. `tan reset` restarts the chip, and `tan flash --ram` can restart it when it
-connects or cleans up. So both ask once while the record of such a flash is open:
+connects or cleans up. A live `tan model run --device` or `ab --device` loads into the RAM in the same way. So
+these commands ask once while the record of such a flash is open:
 
 * The record is on the PC, so no J-Link starts before the answer. Nothing else can use the probe through tan
   while the question waits.
@@ -1190,12 +1191,16 @@ connects or cleans up. So both ask once while the record of such a flash is open
 * tan compares the serial number of the probe. A record with another serial number is of another
   board and no question. The USB port alone does not show another board, because you can move the probe. When
   the record or the run has no serial number, tan asks, too, and says that it cannot tell whether it was this board.
-  Two probes with the same serial number look the same here.
+  Two probes with the same serial number look the same here, so the question names the USB port of that flash when
+  this run uses another one.
+* `tan model ab` loads two programs and asks at most once, before the first load. A typed yes counts for the
+  same flash at the second load. When only then another flash is found open, for example because the second project uses
+  another probe, tan stops there and does not ask.
 * A record that tan cannot read counts, unless it still shows the serial number of another probe.
 * `--dry-run` and a `--ram` run without `--confirm` do not reach the board and do not ask.
 
-Only flashes with such a record count: Flow D and `--raw`. `tan probe`, `tan doctor` and `tan model` with
-`--device` do not ask.
+Only flashes with such a record count: Flow D and `--raw`. `tan probe` and `tan doctor` do not ask, and neither
+does `tan model` with a saved console (`--capture`, `--against-capture`), which does not reach the board.
 
 ### Interrupted runs and Windows
 

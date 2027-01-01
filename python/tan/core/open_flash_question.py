@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The one question of `tan reset` and `tan flash --ram` while an earlier flash of the board may be
+"""The one question of `tan reset` and of a load into the RAM while an earlier flash of the board may be
 incomplete (tan-cli#1731), and the words around it. Pure.
 
 `tan.commands.open_flash` finds the record and asks. The form is that of `boot_list_question`: one sentence
@@ -16,7 +16,7 @@ ALLOW_FLAG = "--allow-incomplete-flash"
 RESET, RAM = "reset", "ram"
 _RISK = {
     RESET: " and may not start again after this reset.",
-    RAM: (". `--ram` writes no flash memory, but it can restart the chip, and then the board may not "
+    RAM: (". A load into the RAM writes no flash memory, but it can restart the chip, and then the board may not "
           "start again."),
 }
 _ASKS = {RESET: "Send the reset anyway?", RAM: "Load into the RAM anyway?"}
@@ -27,13 +27,16 @@ def _probe(saved: Saved) -> str:
     return " at ".join(filter(None, (f"J-Link {saved.serial}" if saved.serial else "", port)))
 
 
-def about_record(command: str, entry: str, saved: Saved, same: bool) -> str:
+def about_record(command: str, entry: str, saved: Saved, same: bool, usb_path: str = "") -> str:
     """`entry`: the part of the project that it wrote. `same`: its J-Link has the serial number of the one of
-    this run."""
-    probe = _probe(saved)
-    other = "" if same else (
-        f" That flash used {probe or 'a J-Link that tan could not name'}, and tan cannot tell whether it was "
-        "this board.")
+    this run, which is at `usb_path`. Two probes can have one serial number, so another port is named."""
+    probe, other = _probe(saved), ""
+    if same and saved.usb_path and saved.usb_path != usb_path:
+        now = f", and this run uses USB port {usb_path}" if usb_path else ""
+        other = f" That flash used {probe}{now}."
+    elif not same:
+        other = (f" That flash used {probe or 'a J-Link that tan could not name'}, and tan cannot tell whether "
+                 "it was this board.")
     return (
         f"An earlier `tan flash` of {entry} did not end well ({time_text(saved.created)}, {saved.path}), so "
         f"the board may hold an incomplete program{_RISK[command]}{other} Keep the board switched on, "

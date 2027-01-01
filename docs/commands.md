@@ -384,8 +384,9 @@ ask (`--non-interactive`, `--ci`, `--format json`, no terminal) writes nothing a
 for the next run, for example `--old-data restore:1a2b3c4d`. Use that option for one run and not in a
 fixed script: tan cannot see that another board is on the same probe
 ([Old data after an interrupted flash](setools.md#old-data-after-an-interrupted-flash)).
-Until then, `tan reset` and `tan flash --ram` ask once before they touch the board, because it may not start
-again after a restart. A run that cannot ask stops with `flash.earlier-flash-open`;
+Until then, `tan reset`, `tan flash --ram` and a live `tan model run --device` or `ab --device` ask once before
+they touch the board, because it may not start again after a restart. A run that cannot ask stops with
+`flash.earlier-flash-open`;
 `--allow-incomplete-flash` says yes in advance
 ([Restarting a board with an incomplete flash](setools.md#restarting-a-board-with-an-incomplete-flash-tan-cli1731)).
 The write goes on when tan is stopped, for example with Ctrl-C or a closed terminal, but not when a

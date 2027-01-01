@@ -338,6 +338,7 @@ def run_device_ab(
             _note_loaded(data, flashes, role, run.flash)
             return project, sdk, data, [*issues, *run.issues, built], ExitCode.VALIDATION_FAILURE
         rows.append(built)
+        live.given.terminal = False  # one question at most, and only before the first load (tan-cli#1731)
         if run.flash is not None:
             flashes[role.lower()] = run.flash
         issues.extend(run.issues)

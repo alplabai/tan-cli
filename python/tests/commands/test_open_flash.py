@@ -207,7 +207,17 @@ def test_a_run_without_a_name_for_its_probe_asks_about_every_record():
 def test_the_same_probe_at_another_port_is_the_same_board(command):
     record(command.serial, "9-9")
     rc, body = command.run()
-    assert rc == 1 and "cannot tell" not in body["issues"][0]["message"]
+    said = body["issues"][0]["message"]
+    assert rc == 1 and "cannot tell" not in said
+    assert f" That flash used J-Link {command.serial} at USB port 9-9, and this run uses USB port 3-4.2. " in said
+
+
+@pytest.mark.parametrize("theirs,ours,says", [
+    ("3-4.2", "3-4.2", None), (None, "3-4.2", None), ("9-9", None, " at USB port 9-9. Keep")])
+def test_a_port_is_named_only_when_the_record_has_another_one(theirs, ours, says):
+    record("000999000001", theirs)
+    what, _facts = open_flash.find(words.RESET, "999000001", ours)
+    assert says in what if says else "That flash used" not in what
 
 
 def test_the_newest_open_record_is_the_one_in_the_question(command):
@@ -241,8 +251,8 @@ def test_the_flag_is_refused_without_ram(tmp_path):
 
 
 @posix_only
-def test_other_commands_that_load_into_the_ram_do_not_ask(tmp_path, monkeypatch):
-    """`tan model` on a board calls `flash_cmd._run` itself."""
+def test_a_caller_that_cannot_answer_is_not_asked(tmp_path, monkeypatch):
+    """`flash_cmd._run` without `old_data`, as tests and other code call it."""
     ram._setup(tmp_path, monkeypatch)
     ram.FakeJlink(monkeypatch)
     record(ram.SERIAL)

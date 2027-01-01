@@ -171,6 +171,7 @@ from tan.commands.model_zoo_cmd import (
     zoo_empty_data,
 )
 from tan.commands.model_device_cmd import run_device_ab, run_device_run
+from tan.commands import flash_options
 from tan.commands.model_device_live import LiveOptions
 from tan.commands.model_host_cmd import (
     ab_empty_data,
@@ -1062,7 +1063,7 @@ def _refuse_stray_arguments(
         if live is not None and live.any_set() and not (device and not (capture or against_capture)):
             raise ModelError(
                 "model.unexpected-argument",
-                "--core/--wait/--confirm/--probe-*/--jlink/--against-project apply to a live "
+                "--core/--wait/--confirm/--probe-*/--jlink/--against-project/--allow-incomplete-flash apply to a live "
                 "`run`/`ab --device` (no --capture).",
                 ExitCode.VALIDATION_FAILURE,
             )
@@ -1195,6 +1196,9 @@ def model(
     against_project: str = typer.Option(
         None, "--against-project", metavar="PATH", help="With live `ab --device`: B's project root (A is --project); B uses its own board.yaml."
     ),
+    allow_incomplete_flash: bool = flash_options.ALLOW_INCOMPLETE,
+    non_interactive: bool = flash_options.NON_INTERACTIVE,
+    ci: bool = flash_options.CI,
     capture: str = typer.Option(
         None, "--capture", metavar="FILE", help="With `--device`: the target's console capture."
     ),
@@ -1388,6 +1392,8 @@ def model(
             sdk_root=sdk_root,
             against_project=against_project if isinstance(against_project, str) else None,
             board_yaml=board if isinstance(board, str) and board != "board.yaml" else None,
+            given=flash_options.old_data_answer(
+                None, non_interactive, ci, json_mode, True, allow_incomplete_flash),
         )
         _refuse_stray_arguments(
             subcommand, model_id, sku, (device, bool(capture), bool(against_capture), input_file is not None, runs is not None),

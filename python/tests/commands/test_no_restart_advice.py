@@ -59,7 +59,7 @@ MAY_STAY = {
                                   "off and on"): _HELP,
     ("commands/flash_options.py", "Weaker than reading after a cold power cycle"): _HELP,
     ("commands/flash_options.py", "restart the board with `tan reset`, or switch its power off and on"): _HELP,
-    ("commands/flash_options.py", "For `--ram` and `tan reset` (tan-cli#1731)"): _HELP,
+    ("commands/flash_options.py", "For `--ram`, `tan reset` and a live `tan model --device` (tan-cli#1731)"): _HELP,
     ("commands/flash_options.py", "may not start again after a restart of the chip"): _HELP,
     ("commands/flash_ram_halt.py", "so run `tan reset --allow-incomplete-flash` again"): _RELEASE,
     ("commands/flash_ram_halt.py", "so run `tan reset {}` again"): _RELEASE,

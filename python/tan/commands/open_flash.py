@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""`tan reset` and `tan flash --ram` ask once while an earlier flash of the board may be incomplete
-(tan-cli#1731). Both can restart the chip, and then it may not start again.
+"""`tan reset`, `tan flash --ram` and a live `tan model run` or `ab` ask once while an earlier flash of the
+board may be incomplete (tan-cli#1731). They can restart the chip, and then it may not start again.
 
 The record of that flash is on this PC, so no J-Link starts before the answer. `JlinkRunner.asks` calls
 `OpenFlash` with the lock of the probe, after the refusal for a J-Link that may still write: no flag and
@@ -8,8 +8,9 @@ no answer gets around that one. The record is not changed.
 
 The record is compared by the serial number only, as everywhere (`flash_old_records.can_be`): the same probe
 can be at another USB port now. A probe or a record without one can be any, so tan asks then, too, and says
-that it cannot tell. The commands that use the same code without a question (`tan model` on a board) give no
-`allowed`."""
+that it cannot tell. `tan model ab` loads two times and asks at most once, before the first load
+(`model_device_cmd.run_device_ab`): a typed yes counts for the same question of the second load, and another
+question stops the command there."""
 from __future__ import annotations
 
 import os
@@ -41,7 +42,7 @@ def find(command: str, serial: str | None, usb_path: str | None) -> tuple[str, d
     if (record := newest_open(records, ours)) is not None:
         saved = Saved(str(record.path), record.created, record.probe_serial or "", record.usb_path or "")
         same = bool(ours[0]) and canon_serial(saved.serial) == ours[0]
-        return words.about_record(command, record.entry, saved, same), dict(
+        return words.about_record(command, record.entry, saved, same, usb_path or ""), dict(
             zip(_KEYS, (saved.path, record.entry, record.created)))
     for found in reversed(damaged):
         theirs = backup.raw_manifest(found.path).get("probeSerial")
@@ -71,17 +72,21 @@ class OpenFlash:
         if self._given.incomplete:
             row.update(answer=words.YES, answerFrom=FLAG)
             return None
+        if self._given.typed.get(what) == words.YES:  # the first load of `tan model ab`
+            row.update(answer=words.YES, answerFrom=TERMINAL)
+            return None
         why = ""
         if self._given.terminal:
             said = self._given.ask(f"{words.ask(self._command, what, flash_options.WAIT_S)} ")
             self.typed = said == words.YES
             row.update(answer=None if said is None else words.YES if self.typed else "no", answerFrom=TERMINAL)
             if self.typed:
+                self._given.typed[what] = words.YES
                 return None
             why = words.no_answer(flash_options.WAIT_S) if said is None else NOT_YES
         return words.refusal(what, why)
 
 
 def for_ram(ctx: Any, report: dict[str, Any]) -> OpenFlash | None:
-    """`None`: this is not the command `tan flash --ram`, and nobody can answer."""
+    """`None`: the caller of `flash_cmd._run` gave nothing that can answer."""
     return None if ctx.old_data.incomplete is None else OpenFlash(words.RAM, ctx.old_data, report)
