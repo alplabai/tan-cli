@@ -637,7 +637,8 @@ probe, and the probe of this run when it is not the same:
   so in one line (`jlink.backup.error`), and the write is still good.
 - **When a folder stays open after a good flash:** that earlier flash did not end properly, and this one did not
   write its program again, so that program may be incomplete. `flash.backup-open` names the program and its
-  address at each flash, and `programNotWritten` in `jlink.openBackups` has the address. Run that flash again. If you
+  address at each flash, and `programNotWritten` in `jlink.openBackups.records` has the address (the
+  same field in `jlink.closedBackups` is always empty). Run that flash again. If you
   do not need that program any more, move the folder to another place. tan does not ask again about old data in the
   sectors that the good flash has written. A program counts as written again when all its bytes were written, or
   when a program was written to the same start address: a new build can be shorter. For a boot list, its end counts.

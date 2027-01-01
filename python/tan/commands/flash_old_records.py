@@ -412,7 +412,8 @@ class OldRecords:
             return
         self.block.setdefault("closedBackups", []).append({
             **_saved([record])[0].row(), "state": after.state,
-            "reason": questions.ON_BOARD if after.state == backup.DONE else why})
+            "reason": questions.ON_BOARD if after.state == backup.DONE else why,
+            "programNotWritten": []})  # always empty: such a record stays open (`show`)
 
     def show(self) -> None:
         """`jlink.openBackups`. A record of another chip is of another board."""
