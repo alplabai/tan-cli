@@ -10,7 +10,6 @@ from typing import Any
 
 from tan.core import flash_backup as backup
 from tan.core import open_flash_question as words
-from tan.core.jlink_output import same_id
 from tan.core.jlink_probe import canon_serial
 from tan.core.old_data_question import Saved
 
@@ -39,35 +38,6 @@ def newest_open(records: Sequence[backup.Record], ours: tuple[str, str]) -> back
                  and can_be(r, ours)), None)
 
 
-def _was_good(record: backup.Record) -> bool:
-    """tan read this write back. `done` alone does not say it: a later write also closes a failed one, sector
-    by sector. Without a saved sector the two look the same, and then this says no."""
-    return record.state == backup.DONE and any(s.state == backup.OPEN for s in record.sectors)
-
-
-def _covers(later: backup.Record, old: backup.Record) -> bool:
-    """Every byte that `old` may have left incomplete. Its images touch all its sectors."""
-    left = [(i.address, i.end) for i in old.images]
-    for image in later.images:
-        left = [part for lo, hi in left for part in (
-            (lo, min(hi, image.address)), (max(lo, image.end), hi)) if part[0] < part[1]]
-    return not left
-
-
-def later_good(records: Sequence[backup.Record], old: backup.Record) -> backup.Record | None:
-    """A good flash after `old` at the same places, with a probe of the same serial number. tan does not know
-    that it was the same board: two probes can have one serial number. Another chip ID shows another one."""
-    serial, after = record_key(old)[0], records[list(records).index(old) + 1:]
-    return next((
-        r for r in reversed(after) if serial and record_key(r)[0] == serial and _was_good(r)
-        and not (r.chip_id and old.chip_id and not same_id(r.chip_id, old.chip_id))
-        and _covers(r, old)), None)
-
-
-def _saved(record: backup.Record) -> Saved:
-    return Saved(str(record.path), record.created, record.probe_serial or "", record.usb_path or "")
-
-
 def find(command: str, serial: str | None, usb_path: str | None) -> tuple[str, dict[str, Any]] | None:
     """What may happen, and the facts for the JSON output. `None`: no open flash can be of this board."""
     try:
@@ -80,11 +50,10 @@ def find(command: str, serial: str | None, usb_path: str | None) -> tuple[str, d
     except backup.StoreError as err:
         return words.about_unread(command, str(err)), dict.fromkeys(_KEYS)
     if (record := newest_open(records, ours)) is not None:
-        later = later_good(records, record)
-        return words.about_record(
-            command, record.entry, _saved(record), bool(ours[0]) and record_key(record)[0] == ours[0],
-            usb_path or "", _saved(later) if later else None,
-        ), dict(zip(_KEYS, (str(record.path), record.entry, record.created)))
+        saved = Saved(str(record.path), record.created, record.probe_serial or "", record.usb_path or "")
+        same = bool(ours[0]) and record_key(record)[0] == ours[0]
+        return words.about_record(command, record.entry, saved, same, usb_path or ""), dict(
+            zip(_KEYS, (saved.path, record.entry, record.created)))
     for found in reversed(damaged):
         theirs = backup.raw_manifest(found.path).get("probeSerial")
         if not (ours[0] and isinstance(theirs, str) and theirs and canon_serial(theirs) != ours[0]):

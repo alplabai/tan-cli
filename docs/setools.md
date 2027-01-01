@@ -1191,10 +1191,8 @@ these commands ask once while the record of such a flash is open:
 * After a yes, the command does what it did before this question existed. The record stays open.
 * **When the question comes again after a good repeat:** a good flash closes the record only when it has the same
   probe at the same USB port and the same chip ID, because two probes can have the same serial number. If you have
-  already repeated that flash, or it was another board, move the folder that the question names to another place. tan
-  does not delete it or close it by itself. When a later good flash with the same serial number covered the same places,
-  the question says so, with its USB port and time. If that later flash was of another board, this one can still be
-  incomplete: keep it switched on and repeat the earlier flash.
+  already repeated that flash without an error, or it was another board, move the folder that the question names to
+  another place. tan does not delete it or close it by itself, and does not say that a later flash repaired the board.
 * When a J-Link of the earlier flash may still write, the command stops with `flash.jlink-still-running`
   as before. This comes first, and `--allow-incomplete-flash` does not change it.
 * tan compares the serial number of the probe. A record with another serial number is of another

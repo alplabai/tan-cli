@@ -30,11 +30,10 @@ def _probe(saved: Saved) -> str:
     return " at ".join(filter(None, (f"J-Link {saved.serial}" if saved.serial else "", port)))
 
 
-def about_record(command: str, entry: str, saved: Saved, same: bool, usb_path: str = "",
-                 later: Saved | None = None) -> str:
+def about_record(command: str, entry: str, saved: Saved, same: bool, usb_path: str = "") -> str:
     """`entry`: the part of the project that it wrote. `same`: its J-Link has the serial number of the one of
-    this run, which is at `usb_path`. Two probes can have one serial number, so another port is named. `later`: a good
-    flash of the same places after it. tan cannot know that it was the same board, so the user decides."""
+    this run, which is at `usb_path`. Two probes can have one serial number, so another port is named.
+    tan does not say whether a later flash repaired it: a record does not show that, so the user decides."""
     probe, other = _probe(saved), ""
     if same and saved.usb_path and saved.usb_path != usb_path:
         now = f", and this run uses USB port {usb_path}" if usb_path else ""
@@ -44,17 +43,9 @@ def about_record(command: str, entry: str, saved: Saved, same: bool, usb_path: s
                  "it was this board.")
     return (
         f"An earlier `tan flash` of {entry} did not end well ({time_text(saved.created)}, {saved.path}), so "
-        f"the board may hold an incomplete program{_RISK[command]}{other} {_way_out(saved.path, later)}")
-
-
-def _way_out(folder: str, later: Saved | None) -> str:
-    if later is None:
-        return ("Keep the board switched on, and run that `tan flash` again first: that usually repairs it. If you "
-                f"have already repeated it, or that was another board, move {folder} to another place.")
-    port = f" at USB port {later.usb_path}" if later.usb_path else " with the same J-Link serial number"
-    return (f"A later flash{port} was good and covered the same places ({time_text(later.created)}). If that was "
-            f"this board, or the earlier one was another board, move {folder} to another place. If only the later "
-            "one was another board, keep this one switched on and run the earlier `tan flash` again first.")
+        f"the board may hold an incomplete program{_RISK[command]}{other} Keep the board switched on, "
+        "and run that `tan flash` again first: that usually repairs it. If you have already repeated it without "
+        f"an error, or that was another board, move {saved.path} to another place.")
 
 
 def about_unread(command: str, why: str) -> str:
