@@ -35,8 +35,8 @@ def take(
     """`built`: there is a system manifest."""
     if not built:
         return Taken(refusal=(
-            f"`{command}` halts a core, and without a build tan does not know which one. "
-            f"{_CHOOSE}"))
+            f"`{command}` halts a core, and without a build tan does not know which one. Give the "
+            "build folder with --build-root, or choose --core m55_he (--core m55_hp needs the build)."))
     try:
         manifest = parse_system_manifest(read_manifest())
     except Exception:  # noqa: BLE001 -- `probe.manifest-unusable` tells why

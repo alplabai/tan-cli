@@ -751,7 +751,7 @@ def test_select_slice():
     assert pp.select_slice([he], None) == (
         {"jlink_serial": "1", "expect_dpidr": "0xA"}, "m55_he", None, None)
     assert pp.select_slice([he, hp], "m55_hp")[1:] == ("m55_hp", None, None)
-    assert pp.select_slice([he, hp], None)[2] is not None
+    assert pp.select_slice([he, hp], None)[2].endswith("pass --core m55_he or --core m55_hp to pick one")
     same = [("m55_he", {"jlink_serial": "1"}), ("m55_hp", {"jlink_serial": "1", "expect_dpidr": "0xA"})]
     args, selected, problem, _note = pp.select_slice(same, None)
     assert args["expect_dpidr"] == "0xA" and selected is None and problem is None
