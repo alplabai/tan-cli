@@ -11,6 +11,10 @@ name: macos-first-start
 
 on:
   workflow_dispatch:
+  # TEMPORARY: GitHub can start a new workflow by hand only when it is on the
+  # default branch. Remove before the PR.
+  push:
+    branches: [perf/1506-macos-first-start]
 
 permissions:
   contents: read
