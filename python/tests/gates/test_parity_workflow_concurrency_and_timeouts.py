@@ -518,6 +518,7 @@ _MIN_BOUNDED_JOBS = {
     "clean-host.yml": 2,
     "e2e-container.yml": 2,
     "getting-started.yml": 1,
+    "macos-first-start.yml": 1,
     "pin-move-verify.yml": 1,
     "planner-resync.yml": 1,
     "python-binaries.yml": 4,
@@ -548,9 +549,9 @@ def test_the_every_workflow_job_set_is_not_empty():
     jobs actually got counted, so every non-`parity.yml` workflow is
     additionally held to a minimum bounded-job count (`_MIN_BOUNDED_JOBS`);
     `parity.yml` gets the same coverage from `_PARITY_JOBS` instead. And a
-    COMPLETENESS check: `_MIN_BOUNDED_JOBS` naming exactly thirteen of today's
-    files (tan-cli#1236 added `python-newest-bound.yml`) says nothing about
-    tomorrow's fourteenth -- a newly added workflow would carry no floor at
+    COMPLETENESS check: `_MIN_BOUNDED_JOBS` naming exactly fourteen of today's
+    files (tan-cli#1506 added `macos-first-start.yml`) says nothing about
+    tomorrow's fifteenth -- a newly added workflow would carry no floor at
     all and could grow or shrink invisibly until someone remembered to add an
     entry for it by hand."""
     assert set(_MIN_BOUNDED_JOBS) | {"parity.yml"} == {

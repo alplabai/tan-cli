@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# tan-cli#1506: measure the first start of a freshly unpacked macOS program.
+# It publishes nothing and is no gate: run it by hand, then read the job
+# summary. What the states mean is in python/scripts/measure_macos_first_start.py.
+#
+# The program is frozen with the steps of release.yml's `build` job (locked
+# dependencies, clean venv, build_binary.sh) and is NOT started before the
+# measurement: an earlier start could fill a cache of the system.
+name: macos-first-start
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-first-start-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    name: first start (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The labels of python-binaries.yml: Intel and Apple silicon.
+        os: [macos-15-intel, macos-latest]
+    runs-on: ${{ matrix.os }}
+    # About 40 first starts per leg, 7.7-8.7 s each in the issue. A state that
+    # macOS refuses costs up to 60 s for each copy instead.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: freeze tan, as release.yml does
+        working-directory: python
+        run: |
+          set -euo pipefail
+          python -m venv .venv-build
+          .venv-build/bin/python -m pip install --quiet --upgrade pip
+          .venv-build/bin/python -m pip install --quiet --require-hashes -r release-requirements.lock.txt
+          .venv-build/bin/python -m pip install --quiet --no-deps --no-build-isolation ".[monitor]"
+          PYTHON=.venv-build/bin/python bash scripts/build_binary.sh
+      - name: measure
+        working-directory: python
+        run: |
+          set -euo pipefail
+          python scripts/measure_macos_first_start.py \
+            --archive dist/tan.tar.gz --json first-start.json | tee first-start.md
+          cat first-start.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: first-start-${{ matrix.os }}
+          path: |
+            python/first-start.json
+            python/first-start.md
+          if-no-files-found: error
