@@ -398,6 +398,21 @@ With several J-Link probes, name the one of your board with `--probe-serial`, al
 [`west flash` with its `jlink` runner](setools.md#west-flash-with-the-jlink-runner-tan-cli1693). Without it, tan
 lists the probes that it sees and writes nothing, and `--dry-run` ends with exit code 1.
 
+### The JSON result of `tan flash --dry-run`
+
+With `--format json`, an entry that `--dry-run` only previewed has `status: "ok"` and `rc: 0`, the same
+as an entry of a real write, and the envelope has `ok: true` for both. There is no `dryRun` field. So do
+not take `status: "ok"` as proof that something was written: look at the command that you started. When it
+had `--dry-run`, nothing was written. The text in `message` (`would run ...`) is for people and can
+change.
+
+```json
+{"kind": "slice", "id": "c1", "method": "zephyr_west_flash", "status": "ok", "rc": 0,
+ "message": "would run west flash --build-dir <app>/./build --runner openocd"}
+```
+
+Without `--dry-run`, a write that needs a confirmation and did not get it has `status: "planned"`.
+
 ### Other writes: no time limit, and Ctrl-C ends them
 
 This is for each write that is not J-Link's: an SD card or eMMC (`bmaptool`, `dd`), `west flash` with a runner

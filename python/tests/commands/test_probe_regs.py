@@ -190,8 +190,8 @@ def test_without_a_build_regs_takes_no_core(env, monkeypatch):
     monkeypatch.setattr(jlink_runner, "spawn", lambda *_a, **_k: pytest.fail("a J-Link started"))
     rc, _d, issues, _ = _regs(env, core=None)
     assert rc == 2 and codes(issues) == ["probe.bad-argument"] and issues[0].message == (
-        "`tan probe regs` halts a core, and without a build tan does not know which one. Choose the core "
-        "with --core m55_he or --core m55_hp.")
+        "`tan probe regs` halts a core, and without a build tan does not know which one. Give the build "
+        "folder with --build-root, or choose --core m55_he (--core m55_hp needs the build).")
 
 
 @pytest.mark.parametrize("kw", [{"ap": "hp"}, {"ap": "unidentified"}, {"map_used": False}])

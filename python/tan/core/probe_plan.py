@@ -133,7 +133,7 @@ def _slice_ambiguity(distinct: dict[str, set[str]]) -> str | None:
         if len(values) > 1:
             return (
                 f"the manifest's slices pin different {key} values ({', '.join(sorted(values))}); "
-                "pass --core to pick one, as `tan flash` requires"
+                "pass --core m55_he or --core m55_hp to pick one"
             )
     return None
 

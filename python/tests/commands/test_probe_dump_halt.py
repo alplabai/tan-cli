@@ -218,8 +218,8 @@ def test_a_halt_needs_a_core(env, monkeypatch):
     rc, _d, issues, _ = _dump(env, core=None)
     assert rc == 2 and codes(issues) == ["probe.bad-argument"] and jl.scripts == []
     assert issues[0].message == (
-        "`tan probe dump --halt` halts a core, and without a build tan does not know which one. Choose "
-        "the core with --core m55_he or --core m55_hp.")
+        "`tan probe dump --halt` halts a core, and without a build tan does not know which one. Give "
+        "the build folder with --build-root, or choose --core m55_he (--core m55_hp needs the build).")
     rc, _d, issues, _ = _dump(env, core="m55_hp")
     assert rc == 2 and "`tan probe dump --halt --core m55_hp` needs a system manifest" in issues[0].message
 
