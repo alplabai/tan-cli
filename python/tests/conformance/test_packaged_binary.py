@@ -37,6 +37,8 @@ ARCHIVE = PYTHON_ROOT / "dist" / f"tan.{ARCHIVE_EXT}"
 #: when it breaks its ceiling, so that no consumer can `cp` it -- `exit 1`
 #: alone is defeatable by a pipe.
 QUARANTINE = ARCHIVE.with_name(ARCHIVE.name + ".oversized")
+#: PyInstaller's list of modules that are not in the bundle, with importers.
+BUILD_WARNINGS = PYTHON_ROOT / ".build" / "tan" / "warn-tan.txt"
 
 pytestmark = pytest.mark.skipif(
     not BINARY.exists() and not QUARANTINE.exists(),
@@ -125,6 +127,33 @@ def test_artifact_was_built_from_a_clean_interpreter():
         f"see scripts/build_binary.sh. If the venv is clean, measure and edit "
         f"scripts/artifact_ceilings.env (both readers share it)."
     )
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux") or not BUILD_WARNINGS.exists(),
+    reason="needs the PyInstaller warning file of a Linux build",
+)
+def test_nothing_new_imports_an_excluded_module():
+    """`build_binary.sh` leaves out asyncio, multiprocessing and readline
+    (tan-cli#1506). PyInstaller lists every importer of a module that is not in
+    the bundle. Only importers that never run that import, or guard it, may be
+    there: a new one would be a ModuleNotFoundError on a customer's machine.
+    Linux only: clean-host.yml runs it on every PR, before a tag can meet it.
+    """
+    known = {"typing_extensions", "cmd", "code", "pdb"}
+    line_re = re.compile(
+        r"^(?:missing|excluded) module named '?(?:asyncio|multiprocessing|readline)"
+        r"[\w.]*'? - imported by (.+)$",
+        re.MULTILINE,
+    )
+    lines = line_re.findall(BUILD_WARNINGS.read_text(encoding="utf-8"))
+    assert lines, "no excluded module in the warning file: did its format change?"
+    importers = {
+        name.strip()
+        for line in lines
+        for name in re.sub(r"\([^)]*\)", "", line).split(",")
+    }
+    assert importers <= known, sorted(importers - known)
 
 
 def test_both_ceilings_are_defined_and_ordered():

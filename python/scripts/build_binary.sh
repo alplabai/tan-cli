@@ -129,12 +129,21 @@ case "${OS:-}" in Windows_NT) ADD_DATA_SEP=';' ;; esac
 # then bundles it. Neither `tan` nor any package it ships imports it. MEASURED
 # on one clean Windows x86_64 venv, same commit: 22035487 B with it, 20910779 B
 # without. If a dependency ever imports one of these four, drop its flag.
+#
+# --exclude-module asyncio, multiprocessing, readline (tan-cli#1506): no command
+# reaches them. asyncio: one import in `typing_extensions`, only for Python
+# < 3.12. multiprocessing: only asyncio and PyInstaller's own run-time hook,
+# which loaded it at EVERY start. readline: only pdb, cmd and code, each inside
+# a try. Their native libraries go with them. test_packaged_binary.py fails when
+# a new importer appears; then drop the flag.
 "${PYTHON:-python}" -m PyInstaller --onedir --name tan --clean --noconfirm \
   --console --distpath dist --workpath .build --specpath .build \
   --add-data "../tan/templates/vendored${ADD_DATA_SEP}tan/templates/vendored" \
   --collect-data certifi \
   --exclude-module setuptools --exclude-module _distutils_hack \
   --exclude-module distutils --exclude-module pkg_resources \
+  --exclude-module asyncio --exclude-module multiprocessing \
+  --exclude-module readline \
   --paths . tan/__main__.py
 
 # Developer ID signing (tan-cli#1506), for a LOCAL signed build only: set
